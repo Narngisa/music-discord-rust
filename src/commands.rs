@@ -1,5 +1,3 @@
-//! คำสั่ง slash ทั้งหมด คำตอบเห็นเฉพาะคนสั่ง ห้องจะได้ไม่รก
-
 use std::sync::Arc;
 
 use crate::{
@@ -14,7 +12,6 @@ use crate::{
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 type Context<'a> = poise::Context<'a, Arc<Bot>, Error>;
 
-/// คำสั่งทั้งหมด โดยใช้ชื่อและคำอธิบายตาม `config.json`
 pub fn all(settings: &Settings) -> Vec<poise::Command<Arc<Bot>, Error>> {
     let mut commands = defaults();
     for command in &mut commands {
@@ -69,7 +66,6 @@ async fn send(ctx: Context<'_>, reply: Reply) -> Result<(), Error> {
     Ok(())
 }
 
-/// คำตอบที่เห็นเฉพาะคนสั่ง
 pub fn private(bot: &Bot, reply: Reply) -> poise::CreateReply {
     let (embed, file) = bot.embed(reply);
     let message = poise::CreateReply::default().embed(embed).ephemeral(true);
@@ -79,7 +75,6 @@ pub fn private(bot: &Bot, reply: Reply) -> poise::CreateReply {
     }
 }
 
-/// สร้างห้องเพลงพร้อม Embed และปุ่ม (เฉพาะแอดมิน)
 #[poise::command(
     slash_command,
     guild_only,
@@ -98,7 +93,6 @@ async fn setmusicroom(ctx: Context<'_>) -> Result<(), Error> {
     send(ctx, reply).await
 }
 
-/// เล่นหรือต่อคิวจากลิงก์ YouTube หรือ playlist
 #[poise::command(slash_command, guild_only)]
 async fn play(
     ctx: Context<'_>,
@@ -116,43 +110,36 @@ async fn play(
     send(ctx, reply).await
 }
 
-/// หยุดเพลงชั่วคราว
 #[poise::command(slash_command, guild_only)]
 async fn pause(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Pause).await
 }
 
-/// เล่นต่อจากจุดที่หยุดไว้
 #[poise::command(slash_command, guild_only)]
 async fn resume(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Resume).await
 }
 
-/// ข้ามไปเพลงถัดไป
 #[poise::command(slash_command, guild_only)]
 async fn skip(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Skip).await
 }
 
-/// กลับไปเพลงก่อนหน้า
 #[poise::command(slash_command, guild_only)]
 async fn previous(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Previous).await
 }
 
-/// หยุดเพลง ล้างคิว และออกจากห้องเสียง
 #[poise::command(slash_command, guild_only)]
 async fn stop(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Stop).await
 }
 
-/// แสดงคิวเพลงถัดไป
 #[poise::command(slash_command, guild_only)]
 async fn queue(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Queue).await
 }
 
-/// แสดงเพลงที่กำลังเล่นอยู่
 #[poise::command(slash_command, guild_only)]
 async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::NowPlaying).await
@@ -168,7 +155,6 @@ enum LoopChoice {
     Queue,
 }
 
-/// เลือกโหมดเล่นซ้ำ
 #[poise::command(slash_command, guild_only, rename = "loop")]
 async fn loop_mode(
     ctx: Context<'_>,
@@ -182,7 +168,6 @@ async fn loop_mode(
     perform(ctx, Action::Loop(mode)).await
 }
 
-/// ปรับระดับเสียง 0-100
 #[poise::command(slash_command, guild_only)]
 async fn volume(
     ctx: Context<'_>,
@@ -194,7 +179,6 @@ async fn volume(
     perform(ctx, Action::SetVolume(level)).await
 }
 
-/// แสดงคู่มือการใช้งาน
 #[poise::command(slash_command, guild_only)]
 async fn help(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Help).await

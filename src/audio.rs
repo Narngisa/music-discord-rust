@@ -1,8 +1,3 @@
-//! หา URL เสียงจาก yt-dlp แล้วเปิดเป็นเสียงให้ songbird
-//!
-//! `YoutubeDl` ของ songbird ขอไฟล์ทันทีและไม่ดู `available_at` YouTube จึงตอบ 403
-//! ที่นี่รอถึงเวลานั้นก่อน และจำ URL ของเพลงถัดไปไว้ล่วงหน้าเพื่อลดช่วงเงียบ
-
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -19,10 +14,8 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::{messages::Msg, ytdlp};
 
-/// เผื่อเวลาของเครื่องกับ YouTube ไม่ตรงกันพอดี
 const READY_MARGIN: f64 = 0.5;
 const MAX_WAIT: f64 = 120.0;
-/// ไม่ใช้ URL ที่เหลืออายุน้อยกว่านี้ (วินาที) เพราะอาจหมดอายุกลางเพลง
 const MIN_LIFETIME: f64 = 3600.0;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -31,7 +24,6 @@ pub struct Stream {
     #[serde(default)]
     http_headers: HashMap<String, String>,
     filesize: Option<u64>,
-    /// เวลา (Unix) ที่ YouTube เริ่มให้โหลด
     available_at: Option<f64>,
 }
 
@@ -78,7 +70,6 @@ fn unix_now() -> f64 {
         .as_secs_f64()
 }
 
-/// URL เสียงที่หาไว้แล้ว โดยใช้ URL ของวิดีโอเป็น key
 #[derive(Default)]
 pub struct Streams {
     client: reqwest::Client,
@@ -91,7 +82,6 @@ impl Streams {
         self.known.lock().await.insert(video, cell);
     }
 
-    /// ลืมทุกเพลงยกเว้นที่ระบุ
     pub async fn keep_only(&self, videos: &[String]) {
         self.known
             .lock()
@@ -99,7 +89,6 @@ impl Streams {
             .retain(|video, _| videos.contains(video));
     }
 
-    /// ถ้ามีคนกำลังหา URL ของเพลงเดียวกันอยู่ จะรอผลเดียวกันแทนการเรียก yt-dlp ซ้ำ
     pub async fn get(&self, video: &str) -> Result<Stream, Msg> {
         let cell = {
             let mut known = self.known.lock().await;
@@ -159,7 +148,6 @@ impl Compose for YoutubeAudio {
         match self.open().await {
             Ok(audio) => Ok(audio),
             Err(error) => {
-                // URL อาจใช้ไม่ได้แล้ว ลองหาใหม่อีกครั้งเดียว
                 tracing::warn!("open audio, retrying once: {error}");
                 self.streams.forget(&self.video).await;
                 self.open().await
@@ -221,7 +209,6 @@ mod tests {
         assert_eq!(known.keys().collect::<Vec<_>>(), ["b"]);
     }
 
-    /// ใช้เพลงที่ YouTube บังคับรอ: ขอทันทีจะได้ 403
     #[tokio::test]
     #[ignore = "ต้องใช้อินเทอร์เน็ตและ yt-dlp"]
     async fn real_songs_that_need_waiting_can_be_decoded() {

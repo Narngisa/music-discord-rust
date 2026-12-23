@@ -1,5 +1,3 @@
-//! กฎสิทธิ์ตามห้องเสียง และการนับเวลาออกจากห้องเอง
-
 use std::time::{Duration, Instant};
 
 use crate::messages::Msg;
@@ -19,7 +17,6 @@ impl Denied {
     }
 }
 
-/// คืนห้องเสียงที่จะใช้ ถ้าผู้สั่งมีสิทธิ์ควบคุมเพลง
 pub fn authorize<C: PartialEq>(user: Option<C>, bot: Option<C>) -> Result<C, Denied> {
     match (user, bot) {
         (None, _) => Err(Denied::NotInVoice),
@@ -28,7 +25,6 @@ pub fn authorize<C: PartialEq>(user: Option<C>, bot: Option<C>) -> Result<C, Den
     }
 }
 
-/// เพลงที่ pause อยู่ยังนับว่ามีเพลง จึงไม่ว่างตราบใดที่มีคนฟัง
 pub fn is_idle(listeners: usize, has_track: bool) -> bool {
     listeners == 0 || !has_track
 }
@@ -37,7 +33,6 @@ pub fn is_idle(listeners: usize, has_track: bool) -> bool {
 pub struct IdleTimer(Option<Instant>);
 
 impl IdleTimer {
-    /// คืน `true` เมื่อว่างต่อเนื่องครบกำหนด
     pub fn update(&mut self, idle: bool, now: Instant, limit: Duration) -> bool {
         if !idle {
             self.0 = None;

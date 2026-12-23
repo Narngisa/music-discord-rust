@@ -1,5 +1,3 @@
-//! ข้อความ, Embed และปุ่ม ทั้งหมดสร้างจากสถานะของ `Player`
-
 use serde_json::{Value, json};
 use serenity::all::{
     ButtonStyle, CreateActionRow, CreateAttachment, CreateButton, CreateEmbed, CreateInputText,
@@ -15,14 +13,12 @@ use crate::{
 };
 
 const REPLY_QUEUE: usize = 10;
-/// Discord ให้เมนูมีได้ไม่เกิน 25 ตัวเลือก
 const MENU_QUEUE: usize = 25;
 
 const LOOP_MENU: &str = "music:loop-menu";
 const QUEUE_MENU: &str = "music:queue-menu";
 pub const VOLUME_POPUP: &str = "music:volume-popup";
 
-/// สิ่งที่สั่งได้ทั้งจากคำสั่งและปุ่ม
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Pause,
@@ -33,20 +29,17 @@ pub enum Action {
     Queue,
     NowPlaying,
     Loop(LoopMode),
-    /// ข้ามไปเพลงในคิวตาม `Track::id`
     Jump(u64),
     SetVolume(u8),
     Help,
 }
 
 impl Action {
-    /// คำสั่งดูข้อมูลใช้ได้โดยไม่ต้องอยู่ห้องเสียง
     pub fn is_read_only(self) -> bool {
         matches!(self, Self::Queue | Self::NowPlaying | Self::Help)
     }
 }
 
-/// กรอบห้องเพลงแสดงปุ่มควบคุมหรือเมนู loop ทุกคนเห็นเหมือนกัน
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
     #[default]
@@ -54,7 +47,6 @@ pub enum View {
     Loop,
 }
 
-/// สิ่งที่ผู้ใช้กดหรือเลือกใต้ Embed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Press {
     Do(Action),
@@ -63,14 +55,12 @@ pub enum Press {
 }
 
 impl View {
-    /// กดปุ่มเดิมซ้ำคือปิดเมนู
     pub fn toggled(self, pressed: Self) -> Self {
         if self == pressed { Self::Main } else { pressed }
     }
 }
 
 impl Press {
-    /// `value` คือตัวเลือกจากเมนู ปุ่มธรรมดาไม่มี
     pub fn parse(id: &str, value: Option<&str>) -> Option<Self> {
         Some(match id {
             "music:pause" => Self::Do(Action::Pause),
@@ -92,11 +82,8 @@ impl Press {
     }
 }
 
-// serenity 0.12 ยังไม่มีชนิดของ Components V2 จึงสร้าง JSON เอง
-// https://docs.discord.com/developers/components/reference
 const COMPONENTS_V2: u32 = 1 << 15;
 
-/// ข้อความห้องเพลง: ข้อความ ปกเพลง เมนู และปุ่มอยู่ในกรอบเดียวกัน
 pub fn message(player: &Player, view: View, settings: &Settings) -> Value {
     json!({
         "flags": COMPONENTS_V2,
@@ -109,7 +96,6 @@ pub fn message(player: &Player, view: View, settings: &Settings) -> Value {
     })
 }
 
-/// ไฟล์ภาพที่ต้องแนบไปกับข้อความห้องเพลง
 pub fn file(player: &Player, settings: &Settings) -> Option<CreateAttachment> {
     match player.current() {
         Some(_) => None,
@@ -117,12 +103,10 @@ pub fn file(player: &Player, settings: &Settings) -> Option<CreateAttachment> {
     }
 }
 
-/// เหมือน `message` แต่ล้างเนื้อหาแบบเดิม เพื่อแปลงข้อความ Embed รุ่นก่อนได้
 pub fn edit(player: &Player, view: View, settings: &Settings) -> Value {
     let mut body = message(player, view, settings);
     body["content"] = Value::Null;
     body["embeds"] = Value::Null;
-    // ระบุทุกครั้ง ไม่อย่างนั้นไฟล์ภาพของหน้าก่อนจะค้างอยู่
     body["attachments"] = match file(player, settings) {
         Some(file) => json!([{ "id": 0, "filename": file.filename }]),
         None => json!([]),
@@ -153,7 +137,6 @@ fn contents(player: &Player, view: View, settings: &Settings) -> Vec<Value> {
     let mode = settings.loop_name(player.loop_mode());
     let volume = player.volume().to_string();
     parts.push(json!(queue_menu(player, settings)));
-    // เมนู loop ขึ้นแทนแถวปุ่มควบคุม ส่วนอื่นของกรอบอยู่ที่เดิม
     parts.push(match view {
         View::Loop => json!(loop_menu(player, settings)),
         View::Main => json!(CreateActionRow::Buttons(vec![
@@ -191,12 +174,10 @@ fn loop_menu(player: &Player, settings: &Settings) -> CreateActionRow {
     CreateActionRow::SelectMenu(menu)
 }
 
-/// ถ้าไม่มีเพลงรอ เมนูยังแสดงแต่กดไม่ได้
 fn queue_menu(player: &Player, settings: &Settings) -> CreateActionRow {
     let waiting = player.queue().len();
     if waiting == 0 {
         let empty = settings.text(Msg::QueueMenuEmpty, &[]);
-        // Discord บังคับให้มีอย่างน้อยหนึ่งตัวเลือก แม้เมนูจะกดไม่ได้
         let options = vec![CreateSelectMenuOption::new(&empty, "none")];
         let menu = menu(QUEUE_MENU, options).placeholder(empty).disabled(true);
         return CreateActionRow::SelectMenu(menu);
@@ -222,7 +203,6 @@ fn queue_menu(player: &Player, settings: &Settings) -> CreateActionRow {
 }
 
 fn button(id: &str, emoji: &str) -> CreateButton {
-    // รองรับทั้ง emoji ปกติและ emoji ของ server ซึ่ง `Msg::check` ตรวจรูปแบบแล้ว
     let emoji = emoji
         .parse()
         .unwrap_or_else(|_| ReactionType::Unicode(emoji.into()));
@@ -235,7 +215,6 @@ fn menu(id: &str, options: Vec<CreateSelectMenuOption>) -> CreateSelectMenu {
     CreateSelectMenu::new(id, CreateSelectMenuKind::String { options })
 }
 
-/// หน้าต่างกรอกระดับเสียง
 pub fn volume_popup(current: Option<u8>, settings: &Settings) -> CreateModal {
     let say = |message| settings.text(message, &[]);
     let mut input = CreateInputText::new(InputTextStyle::Short, say(Msg::PopupLabel), "level")
@@ -262,12 +241,10 @@ pub enum Tone {
     Error,
 }
 
-/// คำตอบถึงผู้ใช้ ส่งเป็น Embed เสมอ
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
     pub tone: Tone,
     pub text: String,
-    /// ภาพใหญ่ ถ้าไม่มีจะใช้ภาพเล็กตามแบบของคำตอบ
     pub image: Image,
 }
 
@@ -292,7 +269,6 @@ impl Reply {
         Self::new(Tone::Error, text)
     }
 
-    /// Embed และไฟล์ภาพที่ต้องแนบไปด้วย
     pub fn embed(self, settings: &Settings) -> (CreateEmbed, Option<CreateAttachment>) {
         let embed = CreateEmbed::new()
             .description(self.text)
@@ -329,7 +305,6 @@ pub fn now_playing(player: &Player, settings: &Settings) -> Reply {
     }
 }
 
-/// ชื่อเพลงเป็นหัวข้อ ตามด้วยสถานะ ความยาว และคนขอ
 fn now_playing_text(player: &Player, track: &Track, settings: &Settings) -> String {
     let status = settings.text(status(player), &[]);
     let duration = track
@@ -371,11 +346,9 @@ pub fn queue_reply(player: &Player, settings: &Settings) -> Reply {
         let more = count(tracks.len() - REPLY_QUEUE);
         text += &format!("\n{}", settings.text(Msg::QueueMore, &[("count", &more)]));
     }
-    // ข้อความที่ตั้งเองอาจยาว จึงกันไม่ให้เกินเพดานของ Embed
     Reply::normal(text.chars().take(4096).collect::<String>())
 }
 
-/// ชื่อเพลงที่กดเปิด YouTube ได้ พร้อมความยาว
 pub fn line(track: &Track, settings: &Settings) -> String {
     let link = format!("[{}]({})", title(track), track.url);
     match track.seconds {
@@ -400,7 +373,6 @@ fn short_title(track: &Track) -> String {
     text
 }
 
-/// กันอักขระในชื่อเพลงไปเปลี่ยนรูปแบบข้อความ
 pub fn title(track: &Track) -> String {
     let mut text = String::new();
     for c in short_title(track).chars() {
@@ -577,7 +549,6 @@ mod tests {
         player
     }
 
-    /// ชิ้นส่วนในกรอบ
     fn frame(player: &Player, view: View) -> Vec<Value> {
         let message = message(player, view, &Settings::default());
         let top = message["components"].as_array().unwrap();

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -33,10 +34,12 @@ const VIEW_TIME: Duration = Duration::from_secs(30);
 const RENAME_TIMEOUT: Duration = Duration::from_secs(5);
 const GUILD_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub type Bots = HashMap<GuildId, Arc<Bot>>;
+
 pub struct Bot {
     ctx: Context,
-    pub guild: GuildId,
-    pub settings: Settings,
+    guild: GuildId,
+    pub settings: Arc<Settings>,
     store: Store,
     voice: Arc<Songbird>,
     streams: Arc<Streams>,
@@ -69,7 +72,7 @@ impl Bot {
         ctx: Context,
         guild: GuildId,
         voice: Arc<Songbird>,
-        settings: Settings,
+        settings: Arc<Settings>,
         store: Store,
     ) -> Result<Arc<Self>, rusqlite::Error> {
         let panel = store.panel()?;
@@ -391,7 +394,7 @@ impl Bot {
     }
 
     pub async fn room_message(self: &Arc<Self>, message: &Message) {
-        if message.guild_id != Some(self.guild) || message.author.bot {
+        if message.author.bot {
             return;
         }
         let in_room =

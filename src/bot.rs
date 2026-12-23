@@ -1,5 +1,3 @@
-//! เชื่อม `Player` เข้ากับ Discord, songbird และ yt-dlp
-
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -31,11 +29,8 @@ use crate::{
     ytdlp,
 };
 
-/// เมนู loop ปิดเองเมื่อไม่มีใครกดต่อ
 const VIEW_TIME: Duration = Duration::from_secs(30);
-/// Discord จำกัดการเปลี่ยนชื่อห้อง (ราว 2 ครั้งต่อ 10 นาที) จึงไม่รอนาน
 const RENAME_TIMEOUT: Duration = Duration::from_secs(5);
-/// เวลาที่รอข้อมูล server หลังเปิดบอท ก่อนเล่นคิวที่ค้างอยู่
 const GUILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Bot {
@@ -45,8 +40,6 @@ pub struct Bot {
     store: Store,
     voice: Arc<Songbird>,
     streams: Arc<Streams>,
-    /// หาเพลงทีละลิงก์ คิวจึงเรียงตามลำดับที่สั่ง และไม่เปิด yt-dlp พร้อมกันหลายตัว
-    /// ต้อง lock ก่อน `state` เสมอ
     lookup: Mutex<()>,
     state: Mutex<State>,
     panel: Mutex<Option<Panel>>,
@@ -56,21 +49,16 @@ pub struct Bot {
 struct State {
     player: Player,
     handle: Option<TrackHandle>,
-    /// ห้องที่ใช้แจ้งเมื่อเพลงเล่นไม่ได้
     notice_channel: Option<ChannelId>,
     voice_channel: Option<ChannelId>,
-    /// ผู้ใช้พักเพลงไว้เองก่อนรีสตาร์ต ต่างจากเพลงที่พักรอคนเข้าห้อง
     was_paused: bool,
-    /// กำลังปิดบอท: คิวที่บันทึกไว้ต้องไม่เปลี่ยนอีก
     closing: bool,
     idle: IdleTimer,
     view: View,
-    /// เวลาที่กลับหน้าหลัก
     view_ends: Option<Instant>,
 }
 
 impl State {
-    /// มีเพลงจากก่อนรีสตาร์ตที่ยังไม่ได้เริ่มเล่น
     fn waiting(&self) -> bool {
         self.player.current().is_some() && self.handle.is_none()
     }
@@ -126,7 +114,6 @@ impl Bot {
         Ok(bot)
     }
 
-    /// เล่นคิวที่ค้างอยู่ต่อ ถ้ายังมีคนในห้องเสียงเดิม ไม่อย่างนั้นรอให้กดเล่นต่อ
     async fn continue_after_restart(self: Arc<Self>) {
         let deadline = Instant::now() + GUILD_TIMEOUT;
         while self.ctx.cache.guild(self.guild).is_none() {
@@ -144,7 +131,7 @@ impl Bot {
             return;
         }
         if self.join(channel).await.is_err() {
-            return; // `join` บันทึก log แล้ว
+            return;
         }
         tracing::info!("continuing the saved queue");
         state.player.restart();
@@ -152,7 +139,6 @@ impl Bot {
         self.changed(&state);
     }
 
-    /// เรียกทุกครั้งที่คิวหรือการตั้งค่าเปลี่ยน
     fn changed(&self, state: &State) {
         self.save(state);
         self.panel_changed.notify_one();
@@ -169,7 +155,6 @@ impl Bot {
         }
         let session = Session {
             player,
-            // อาจมีคนย้ายบอทไปห้องอื่น
             voice_channel: self.voice_channel(bot).or(state.voice_channel),
             notice_channel: state.notice_channel,
         };
@@ -193,8 +178,6 @@ impl Bot {
     fn error(&self, message: Msg) -> Reply {
         Reply::error(self.settings.text(message, &[]))
     }
-
-    // ---- คำสั่งและปุ่ม ----
 
     pub async fn perform(self: &Arc<Self>, action: Action, user: UserId) -> Reply {
         let mut state = self.state.lock().await;
@@ -299,7 +282,6 @@ impl Bot {
             .unwrap_or_default()
     }
 
-    /// ทำตามปุ่มหรือเมนู แล้วพา Embed กลับหน้าหลัก คืนเฉพาะเรื่องที่ต้องบอกคนกด
     pub async fn press(self: &Arc<Self>, action: Action, user: UserId) -> Option<Reply> {
         let reply = self.perform(action, user).await;
         if reply.tone != Tone::Normal {
@@ -309,7 +291,6 @@ impl Bot {
         None
     }
 
-    /// เปิดหรือปิดเมนูในกรอบห้องเพลง
     pub async fn open(&self, view: View, user: UserId) -> Option<Reply> {
         if view == View::Loop
             && let Err(denied) = self.check_control(user)
@@ -334,7 +315,6 @@ impl Bot {
             .map_err(|denied| self.warning(denied.message()))
     }
 
-    /// ไม่รอ lock เพราะ Discord ให้เปิด popup ภายใน 3 วินาที
     pub fn volume_now(&self) -> Option<u8> {
         Some(self.state.try_lock().ok()?.player.volume())
     }
@@ -360,7 +340,6 @@ impl Bot {
             .map_err(|problem| self.error(problem))?;
 
         let mut state = self.state.lock().await;
-        // ตรวจซ้ำ เพราะคนหรือบอทอาจย้ายห้องระหว่างรอ yt-dlp
         let voice_channel = self.authorize(user).map_err(denied)?;
         self.join(voice_channel)
             .await
@@ -411,9 +390,6 @@ impl Bot {
         })
     }
 
-    // ---- ห้องเพลง ----
-
-    /// รับข้อความในห้องเพลง ห้องอื่นไม่ยุ่ง
     pub async fn room_message(self: &Arc<Self>, message: &Message) {
         if message.guild_id != Some(self.guild) || message.author.bot {
             return;
@@ -438,7 +414,6 @@ impl Bot {
         self.notify(channel, shown, self.address(user, reply));
     }
 
-    /// ใส่ชื่อคนที่ข้อความนี้ตอบถึง
     fn address(&self, user: UserId, mut reply: Reply) -> Reply {
         let user = format!("<@{user}>");
         let values = [("user", &*user), ("message", &*reply.text)];
@@ -516,7 +491,6 @@ impl Bot {
         })
     }
 
-    /// ข้อความเดิมแก้เป็นรูปแบบใหม่ไม่ได้: ส่งอันใหม่ให้สำเร็จก่อน แล้วจึงลบอันเก่า
     async fn replace_panel(&self, old: Panel) -> Result<(), serenity::Error> {
         let mut panel = self.panel.lock().await;
         if *panel != Some(old) {
@@ -532,7 +506,6 @@ impl Bot {
             .await
     }
 
-    /// ปรับชื่อและคำอธิบายของห้องเดิมให้ตรงกับ `config.json`
     async fn apply_room_settings(&self, channel: Channel) -> Result<(), Msg> {
         let Channel::Guild(mut channel) = channel else {
             return Ok(());
@@ -553,7 +526,6 @@ impl Bot {
         }
     }
 
-    /// รวมการเปลี่ยนที่เกิดติดกันเป็นการแก้ Embed ครั้งเดียว ลดโอกาสชน rate limit
     async fn update_panel_forever(self: Arc<Self>) {
         loop {
             self.panel_changed.notified().await;
@@ -589,7 +561,6 @@ impl Bot {
         send_embed(&self.ctx, channel, self.embed(reply)).await
     }
 
-    /// แสดงข้อความสั้นที่ลบตัวเอง ถ้ามี `shown` จะแก้ข้อความนั้นแทนการส่งใหม่
     fn notify(&self, channel: ChannelId, shown: Option<Message>, reply: Reply) {
         let lifetime = self.settings.lifetime(reply.tone);
         let embed = self.embed(reply);
@@ -606,7 +577,6 @@ impl Bot {
                         Ok(()) => Some(message),
                         Err(error) => {
                             tracing::warn!("edit notice: {error}");
-                            // ลบของเดิมเผื่อยังอยู่ แล้วส่งใหม่ด้านล่าง
                             let _ = message.delete(&ctx).await;
                             None
                         }
@@ -626,8 +596,6 @@ impl Bot {
             }
         });
     }
-
-    // ---- เสียง ----
 
     async fn join(&self, channel: ChannelId) -> Result<(), Msg> {
         if let Some(call) = self.voice.get(self.guild)
@@ -650,7 +618,6 @@ impl Bot {
         }
     }
 
-    /// หยุดเสียงเดิม แล้วเริ่มเพลงปัจจุบันของ `Player` ถ้ามี
     async fn play_current(self: &Arc<Self>, state: &mut State) {
         if let Some(old) = state.handle.take() {
             let _ = old.stop();
@@ -680,7 +647,6 @@ impl Bot {
         self.prepare_next(state).await;
     }
 
-    /// หา URL ของเพลงถัดไปไว้ก่อน และเก็บของเพลงปัจจุบันกับเพลงก่อนหน้าไว้เผื่อเล่นซ้ำ
     async fn prepare_next(&self, state: &State) {
         let next = state.player.queue().front().map(|track| track.url.clone());
         let current = state.player.current().map(|track| track.url.clone());
@@ -694,7 +660,6 @@ impl Bot {
         if let Some(next) = next {
             let streams = self.streams.clone();
             tokio::spawn(async move {
-                // ถ้าพลาดจะลองใหม่ตอนถึงคิว
                 if let Err(error) = streams.get(&next).await {
                     tracing::warn!("prepare next track: {error:?}");
                 }
@@ -713,7 +678,7 @@ impl Bot {
     async fn track_ended(self: Arc<Self>, play_id: u64, failed: bool) {
         let mut state = self.state.lock().await;
         if state.closing || state.player.play_id() != play_id {
-            return; // ถูก skip หรือ stop ไปแล้ว
+            return;
         }
         if failed {
             if let Some(track) = state.player.fail()
@@ -748,7 +713,6 @@ impl Bot {
         }
     }
 
-    /// ออกจากห้องเสียงโดยเก็บคิวไว้เล่นต่อเมื่อเปิดใหม่
     pub async fn shutdown(&self) {
         let mut state = self.state.lock().await;
         self.save(&state);
@@ -759,7 +723,6 @@ impl Bot {
         self.disconnect().await;
     }
 
-    /// บอทถูกตัดออกจากห้องเสียงโดยคนอื่น
     pub async fn disconnected(&self) {
         let mut state = self.state.lock().await;
         if self
@@ -794,8 +757,6 @@ impl Bot {
         }
     }
 
-    // ---- ข้อมูลห้องเสียงจาก cache ----
-
     fn authorize(&self, user: UserId) -> Result<ChannelId, Denied> {
         let bot = self.ctx.cache.current_user().id;
         authorize(self.voice_channel(user), self.voice_channel(bot))
@@ -806,7 +767,6 @@ impl Bot {
         guild.voice_states.get(&user)?.channel_id
     }
 
-    /// จำนวนคน (ไม่นับบอท) ในห้องเดียวกับบอท หรือ `None` ถ้าบอทไม่ได้อยู่ในห้อง
     fn listeners(&self) -> Option<usize> {
         self.people_in(self.voice_channel(self.ctx.cache.current_user().id)?)
     }
@@ -827,7 +787,6 @@ impl Bot {
 struct TrackWatcher {
     bot: Arc<Bot>,
     play_id: u64,
-    /// เฝ้าตอนเสียงพร้อม ไม่ใช่ตอนจบ
     ready: bool,
 }
 
@@ -838,7 +797,6 @@ impl EventHandler for TrackWatcher {
             tokio::spawn(self.bot.clone().track_ready(self.play_id));
             return None;
         }
-        // เพลงที่ error ส่งทั้ง End และ Error จึงดูจากสถานะจริง ไม่ใช่ชื่อ event
         let mut failed = false;
         if let EventContext::Track([(state, _), ..]) = ctx
             && let PlayMode::Errored(error) = &state.playing
@@ -846,7 +804,6 @@ impl EventHandler for TrackWatcher {
             tracing::warn!("track failed: {error}");
             failed = true;
         }
-        // แยก task เพื่อไม่ให้ songbird ต้องรอ lock ของเรา
         tokio::spawn(self.bot.clone().track_ended(self.play_id, failed));
         None
     }
@@ -872,14 +829,12 @@ fn gain(volume: u8) -> f32 {
     f32::from(volume) / 100.0
 }
 
-/// ถ้าเพลงเพิ่งจบพอดี คำสั่งจะล้มเหลว ซึ่งไม่เป็นไรเพราะ event จบเพลงจะตามมา
 fn control(state: &State, command: impl FnOnce(&TrackHandle) -> songbird::tracks::TrackResult<()>) {
     if let Some(Err(error)) = state.handle.as_ref().map(command) {
         tracing::debug!("control track: {error}");
     }
 }
 
-/// แยก "ไม่มีแล้ว" (404) ออกจากปัญหาอื่น จะได้ไม่สร้างห้องซ้ำตอนเน็ตล่ม
 fn exists<T>(result: Result<T, serenity::Error>) -> Result<Option<T>, serenity::Error> {
     match result {
         Ok(value) => Ok(Some(value)),

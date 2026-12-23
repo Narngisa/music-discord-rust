@@ -18,7 +18,7 @@ use poise::FrameworkError;
 use serenity::all::{
     ActionRowComponent, Client, Command, ComponentInteraction, ComponentInteractionDataKind,
     CreateInteractionResponse, CreateInteractionResponseFollowup, FullEvent, GatewayIntents,
-    Interaction, ModalInteraction,
+    GuildId, Interaction, ModalInteraction,
 };
 use songbird::{SerenityInit, Songbird};
 use tokio::{
@@ -28,7 +28,7 @@ use tokio::{
 use tracing_subscriber::EnvFilter;
 
 use crate::{
-    bot::Bot,
+    bot::{Bot, Bots},
     commands::Error,
     messages::Msg,
     panel::{Action, Press, Reply},
@@ -55,14 +55,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let store = match Store::open(Path::new(store::FILE)) {
-        Ok(store) => store,
+    let stores = match store::open_all(Path::new(store::FOLDER), &config.guilds) {
+        Ok(stores) => stores,
         Err(error) => {
-            eprintln!("เปิดฐานข้อมูล {} ไม่ได้: {error}", store::FILE);
+            eprintln!("เปิดฐานข้อมูลไม่ได้: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match run(config, settings, store).await {
+    match run(config, settings, stores).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!("{error}");
@@ -71,16 +71,20 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(config: config::Config, settings: Settings, store: Store) -> Result<(), Error> {
-    let guild = config.guild;
+async fn run(
+    config: config::Config,
+    settings: Settings,
+    stores: Vec<(GuildId, Store)>,
+) -> Result<(), Error> {
+    let settings = Arc::new(settings);
     let voice = Songbird::serenity();
-    let running_bot = Arc::new(OnceCell::<Arc<Bot>>::new());
+    let running_bots = Arc::new(OnceCell::<Bots>::new());
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
             commands: commands::all(&settings),
             command_check: Some(|ctx| {
-                Box::pin(async move { Ok(ctx.guild_id() == Some(ctx.data().guild)) })
+                Box::pin(async move { Ok(commands::find_bot(ctx).is_some()) })
             }),
             event_handler: |ctx, event| {
                 Box::pin(
@@ -94,19 +98,34 @@ async fn run(config: config::Config, settings: Settings, store: Store) -> Result
         })
         .setup({
             let voice = voice.clone();
-            let running_bot = running_bot.clone();
+            let running_bots = running_bots.clone();
             move |ctx, ready, framework| {
                 Box::pin(async move {
                     let commands = &framework.options().commands;
-                    poise::builtins::register_in_guild(ctx, commands, guild).await?;
+                    let mut bots = Bots::new();
+                    for (guild, store) in stores {
+                        if let Err(error) =
+                            poise::builtins::register_in_guild(ctx, commands, guild).await
+                        {
+                            tracing::error!(
+                                "skip server {guild} (check GUILD_ID and the bot invite): {error}"
+                            );
+                            continue;
+                        }
+                        let bot =
+                            Bot::start(ctx.clone(), guild, voice.clone(), settings.clone(), store)?;
+                        bots.insert(guild, bot);
+                    }
+                    if bots.is_empty() {
+                        return Err("no server in GUILD_ID is usable".into());
+                    }
                     match Command::set_global_commands(ctx, Vec::new()).await {
                         Ok(_) => tracing::info!("cleared global commands"),
                         Err(error) => tracing::warn!("clear global commands: {error}"),
                     }
-                    tracing::info!("logged in as {}", ready.user.name);
-                    let bot = Bot::start(ctx.clone(), guild, voice, settings, store)?;
-                    let _ = running_bot.set(bot.clone());
-                    Ok(bot)
+                    tracing::info!("logged in as {} in {} servers", ready.user.name, bots.len());
+                    let _ = running_bots.set(bots.clone());
+                    Ok(bots)
                 })
             }
         })
@@ -129,7 +148,7 @@ async fn run(config: config::Config, settings: Settings, store: Store) -> Result
             _ = terminate.recv() => {}
         }
         tracing::info!("shutting down");
-        if let Some(bot) = running_bot.get() {
+        for bot in running_bots.get().into_iter().flat_map(Bots::values) {
             bot.shutdown().await;
         }
         shards.shutdown_all().await;
@@ -141,20 +160,35 @@ async fn run(config: config::Config, settings: Settings, store: Store) -> Result
 async fn handle_event(
     ctx: &serenity::all::Context,
     event: &FullEvent,
-    bot: &Arc<Bot>,
+    bots: &Bots,
 ) -> Result<(), Error> {
+    let find = |guild: Option<GuildId>| bots.get(&guild?);
     match event {
-        FullEvent::Message { new_message } => bot.room_message(new_message).await,
+        FullEvent::Message { new_message } => {
+            if let Some(bot) = find(new_message.guild_id) {
+                bot.room_message(new_message).await;
+            }
+        }
         FullEvent::InteractionCreate {
             interaction: Interaction::Component(component),
-        } => press_component(ctx, component, bot).await?,
+        } => {
+            if let Some(bot) = find(component.guild_id) {
+                press_component(ctx, component, bot).await?;
+            }
+        }
         FullEvent::InteractionCreate {
             interaction: Interaction::Modal(modal),
-        } => submit_popup(ctx, modal, bot).await?,
+        } => {
+            if let Some(bot) = find(modal.guild_id) {
+                submit_popup(ctx, modal, bot).await?;
+            }
+        }
         FullEvent::VoiceStateUpdate { new, .. }
             if new.channel_id.is_none() && new.user_id == ctx.cache.current_user().id =>
         {
-            bot.disconnected().await;
+            if let Some(bot) = find(new.guild_id) {
+                bot.disconnected().await;
+            }
         }
         _ => {}
     }
@@ -166,9 +200,6 @@ async fn press_component(
     component: &ComponentInteraction,
     bot: &Arc<Bot>,
 ) -> Result<(), Error> {
-    if component.guild_id != Some(bot.guild) {
-        return Ok(());
-    }
     let value = match &component.data.kind {
         ComponentInteractionDataKind::StringSelect { values } => values.first(),
         _ => None,
@@ -207,7 +238,7 @@ async fn submit_popup(
     modal: &ModalInteraction,
     bot: &Arc<Bot>,
 ) -> Result<(), Error> {
-    if modal.guild_id != Some(bot.guild) || modal.data.custom_id != panel::VOLUME_POPUP {
+    if modal.data.custom_id != panel::VOLUME_POPUP {
         return Ok(());
     }
     modal
@@ -240,15 +271,18 @@ fn private(bot: &Bot, reply: Reply) -> CreateInteractionResponseFollowup {
         .ephemeral(true)
 }
 
-async fn handle_error(error: FrameworkError<'_, Arc<Bot>, Error>) {
+async fn handle_error(error: FrameworkError<'_, Bots, Error>) {
     let result = match error {
         FrameworkError::Setup { error, .. } => {
-            tracing::error!("setup (check GUILD_ID and the bot invite): {error}");
+            tracing::error!("setup: {error}");
             std::process::exit(1);
         }
         FrameworkError::MissingUserPermissions { ctx, .. } => {
-            let text = ctx.data().settings.text(Msg::AdminOnly, &[]);
-            let reply = commands::private(ctx.data(), Reply::warning(text));
+            let Some(bot) = commands::find_bot(ctx) else {
+                return;
+            };
+            let text = bot.settings.text(Msg::AdminOnly, &[]);
+            let reply = commands::private(bot, Reply::warning(text));
             ctx.send(reply).await.map(drop)
         }
         FrameworkError::Command { ctx, error, .. } => {

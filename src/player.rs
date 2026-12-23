@@ -1,0 +1,326 @@
+//! สถานะเครื่องเล่น: คิว, loop, skip, pause และ volume โดยไม่ผูกกับ Discord
+
+use std::collections::VecDeque;
+
+pub const DEFAULT_VOLUME: u8 = 50;
+pub const MAX_VOLUME: u8 = 100;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoopMode {
+    #[default]
+    Off,
+    Track,
+    Queue,
+}
+
+impl LoopMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Track,
+            Self::Track => Self::Queue,
+            Self::Queue => Self::Off,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Track => "track",
+            Self::Queue => "queue",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Track {
+    pub title: String,
+    pub url: String,
+    pub seconds: Option<u64>,
+    pub requester: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseError {
+    NothingPlaying,
+    Unchanged,
+}
+
+#[derive(Debug)]
+pub struct Player {
+    current: Option<Track>,
+    queue: VecDeque<Track>,
+    loop_mode: LoopMode,
+    volume: u8,
+    paused: bool,
+    play_id: u64,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            current: None,
+            queue: VecDeque::new(),
+            loop_mode: LoopMode::Off,
+            volume: DEFAULT_VOLUME,
+            paused: false,
+            play_id: 0,
+        }
+    }
+}
+
+impl Player {
+    pub fn current(&self) -> Option<&Track> {
+        self.current.as_ref()
+    }
+
+    pub fn queue(&self) -> &VecDeque<Track> {
+        &self.queue
+    }
+
+    pub fn loop_mode(&self) -> LoopMode {
+        self.loop_mode
+    }
+
+    pub fn volume(&self) -> u8 {
+        self.volume
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// เปลี่ยนทุกครั้งที่เริ่มเล่นหรือหยุด ใช้แยก event ของเพลงเก่าที่มาช้า
+    pub fn play_id(&self) -> u64 {
+        self.play_id
+    }
+
+    /// ต่อคิว คืน `true` ถ้าไม่มีเพลงเล่นอยู่และต้องเริ่มเล่นเพลงใหม่
+    pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>) -> bool {
+        self.queue.extend(tracks);
+        if self.current.is_some() || self.queue.is_empty() {
+            return false;
+        }
+        self.play_next();
+        true
+    }
+
+    /// เพลงเล่นจบตามปกติ
+    pub fn finish(&mut self) {
+        match self.loop_mode {
+            LoopMode::Off => self.play_next(),
+            LoopMode::Track => {
+                self.paused = false;
+                self.play_id += 1;
+            }
+            LoopMode::Queue => {
+                self.queue.extend(self.current.take());
+                self.play_next();
+            }
+        }
+    }
+
+    /// ข้ามเพลง คืนเพลงที่ถูกข้าม ถ้าไม่มีเพลงถัดไปจะหยุดเล่นไม่ว่า loop โหมดใด
+    pub fn skip(&mut self) -> Option<Track> {
+        let skipped = self.current.take()?;
+        if self.loop_mode == LoopMode::Queue && !self.queue.is_empty() {
+            self.queue.push_back(skipped.clone());
+        }
+        self.play_next();
+        Some(skipped)
+    }
+
+    /// เพลงเล่นไม่ได้: ตัดออกเสมอ แม้เปิด loop
+    pub fn fail(&mut self) -> Option<Track> {
+        let failed = self.current.take();
+        self.play_next();
+        failed
+    }
+
+    pub fn stop(&mut self) {
+        self.queue.clear();
+        self.play_next();
+    }
+
+    pub fn set_paused(&mut self, paused: bool) -> Result<(), PauseError> {
+        if self.current.is_none() {
+            return Err(PauseError::NothingPlaying);
+        }
+        if self.paused == paused {
+            return Err(PauseError::Unchanged);
+        }
+        self.paused = paused;
+        Ok(())
+    }
+
+    pub fn set_loop(&mut self, mode: LoopMode) {
+        self.loop_mode = mode;
+    }
+
+    pub fn set_volume(&mut self, volume: u8) {
+        self.volume = volume.min(MAX_VOLUME);
+    }
+
+    pub fn change_volume(&mut self, delta: i8) {
+        self.set_volume(self.volume.saturating_add_signed(delta));
+    }
+
+    fn play_next(&mut self) {
+        self.current = self.queue.pop_front();
+        self.paused = false;
+        self.play_id += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(name: &str) -> Track {
+        Track {
+            title: name.into(),
+            url: String::new(),
+            seconds: None,
+            requester: 1,
+        }
+    }
+
+    fn player(names: &[&str], mode: LoopMode) -> Player {
+        let mut player = Player::default();
+        assert!(player.enqueue(names.iter().map(|name| track(name))));
+        player.set_loop(mode);
+        player
+    }
+
+    fn state(player: &Player) -> (Option<&str>, Vec<&str>) {
+        (
+            player.current().map(|t| t.title.as_str()),
+            player.queue().iter().map(|t| t.title.as_str()).collect(),
+        )
+    }
+
+    #[test]
+    fn enqueue_starts_only_when_idle() {
+        let mut p = Player::default();
+        assert!(!p.enqueue([]));
+        assert!(p.enqueue([track("a"), track("b")]));
+        assert!(!p.enqueue([track("c")]));
+        assert_eq!(state(&p), (Some("a"), vec!["b", "c"]));
+    }
+
+    #[test]
+    fn finish_follows_loop_mode() {
+        let mut p = player(&["a", "b"], LoopMode::Off);
+        p.finish();
+        assert_eq!(state(&p), (Some("b"), vec![]));
+        p.finish();
+        assert_eq!(state(&p), (None, vec![]));
+
+        let mut p = player(&["a", "b"], LoopMode::Track);
+        p.finish();
+        assert_eq!(state(&p), (Some("a"), vec!["b"]));
+
+        let mut p = player(&["a", "b"], LoopMode::Queue);
+        p.finish();
+        assert_eq!(state(&p), (Some("b"), vec!["a"]));
+
+        let mut p = player(&["a"], LoopMode::Queue);
+        p.finish();
+        assert_eq!(state(&p), (Some("a"), vec![]));
+    }
+
+    #[test]
+    fn skip_in_track_mode_loops_the_new_track() {
+        let mut p = player(&["a", "b", "c"], LoopMode::Track);
+        assert_eq!(p.skip().unwrap().title, "a");
+        assert_eq!(p.loop_mode(), LoopMode::Track);
+        p.finish();
+        assert_eq!(state(&p), (Some("b"), vec!["c"]));
+    }
+
+    #[test]
+    fn skip_in_queue_mode_moves_track_to_the_back() {
+        let mut p = player(&["a", "b"], LoopMode::Queue);
+        p.skip();
+        assert_eq!(state(&p), (Some("b"), vec!["a"]));
+    }
+
+    #[test]
+    fn skip_without_a_next_track_stops_in_every_mode() {
+        for mode in [LoopMode::Off, LoopMode::Track, LoopMode::Queue] {
+            let mut p = player(&["a"], mode);
+            assert!(p.skip().is_some());
+            assert_eq!(state(&p), (None, vec![]));
+            assert!(p.skip().is_none());
+        }
+    }
+
+    #[test]
+    fn failed_track_is_dropped_in_every_mode() {
+        for mode in [LoopMode::Off, LoopMode::Track, LoopMode::Queue] {
+            let mut p = player(&["a", "b"], mode);
+            assert_eq!(p.fail().unwrap().title, "a");
+            assert_eq!(state(&p), (Some("b"), vec![]));
+        }
+    }
+
+    #[test]
+    fn stop_clears_everything_but_settings() {
+        let mut p = player(&["a", "b"], LoopMode::Queue);
+        p.set_volume(70);
+        p.stop();
+        assert_eq!(state(&p), (None, vec![]));
+        assert_eq!((p.loop_mode(), p.volume()), (LoopMode::Queue, 70));
+    }
+
+    #[test]
+    fn every_transition_invalidates_old_events() {
+        let mut p = player(&["a", "b", "c", "d"], LoopMode::Track);
+        let mut last = p.play_id();
+        for step in [
+            Player::finish as fn(&mut Player),
+            |p| drop(p.skip()),
+            |p| drop(p.fail()),
+            Player::stop,
+        ] {
+            step(&mut p);
+            assert_ne!(p.play_id(), last);
+            last = p.play_id();
+        }
+    }
+
+    #[test]
+    fn pause_and_resume() {
+        let mut p = Player::default();
+        assert_eq!(p.set_paused(true), Err(PauseError::NothingPlaying));
+        p.enqueue([track("a"), track("b")]);
+        assert_eq!(p.set_paused(false), Err(PauseError::Unchanged));
+        assert_eq!(p.set_paused(true), Ok(()));
+        assert_eq!(p.set_paused(true), Err(PauseError::Unchanged));
+        p.skip();
+        assert!(!p.paused());
+    }
+
+    #[test]
+    fn volume_defaults_to_50_and_stays_in_range() {
+        let mut p = Player::default();
+        assert_eq!(p.volume(), 50);
+        p.change_volume(10);
+        assert_eq!(p.volume(), 60);
+        p.set_volume(95);
+        p.change_volume(10);
+        assert_eq!(p.volume(), 100);
+        p.set_volume(5);
+        p.change_volume(-10);
+        assert_eq!(p.volume(), 0);
+        p.set_volume(200);
+        assert_eq!(p.volume(), 100);
+    }
+
+    #[test]
+    fn loop_button_cycles() {
+        let off = LoopMode::Off;
+        assert_eq!(off.next(), LoopMode::Track);
+        assert_eq!(off.next().next(), LoopMode::Queue);
+        assert_eq!(off.next().next().next(), off);
+    }
+}

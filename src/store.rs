@@ -1,5 +1,3 @@
-//! จำห้องเพลง คิว และการตั้งค่าเครื่องเล่นไว้ใน SQLite
-
 use std::{
     fs,
     path::Path,
@@ -13,7 +11,6 @@ use serenity::all::{ChannelId, MessageId};
 use crate::player::{LoopMode, Snapshot, Track};
 
 pub const FILE: &str = "data/bot.db";
-/// ที่เก็บห้องเพลงของรุ่นก่อน อ่านครั้งเดียวเพื่อย้ายข้อมูล
 const OLD_PANEL_FILE: &str = "panel.json";
 
 const SCHEMA: &str = "
@@ -80,7 +77,6 @@ impl Store {
         Ok(store)
     }
 
-    /// ทุกการเขียนเป็น transaction ข้อมูลจึงไม่ค้างครึ่งทางแม้ lock เคยเสีย
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -201,7 +197,6 @@ impl Store {
     }
 }
 
-/// SQLite เก็บเลข 64 บิตแบบมีเครื่องหมายเท่านั้น
 fn id(row: &Row<'_>, index: usize) -> rusqlite::Result<u64> {
     row.get(index).map(i64::cast_unsigned)
 }

@@ -1,11 +1,13 @@
 //! ค่าที่ผู้ใช้ปรับได้ใน `config.json` (ไม่มีความลับ ความลับอยู่ใน `.env`)
 
-use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::Duration};
 
 use serde::Deserialize;
 
 use crate::{
+    images::Images,
     messages::{self, Msg},
+    panel::Tone,
     player::LoopMode,
 };
 
@@ -36,7 +38,11 @@ pub struct Settings {
     pub default_volume: u8,
     pub playlist_limit: usize,
     pub idle_seconds: u64,
-    pub notice_seconds: u64,
+    /// เวลาที่คำตอบปกติในห้องเพลงแสดงอยู่
+    reply_seconds: u64,
+    /// เวลาที่คำเตือนและข้อผิดพลาดแสดงอยู่
+    notice_seconds: u64,
+    pub images: Images,
     commands: BTreeMap<String, String>,
     /// เฉพาะข้อความที่ผู้ใช้ใส่ ที่เหลือใช้ค่าเริ่มต้นใน `Msg`
     messages: BTreeMap<String, String>,
@@ -51,7 +57,9 @@ impl Default for Settings {
             default_volume: 50,
             playlist_limit: 20,
             idle_seconds: 120,
-            notice_seconds: 8,
+            reply_seconds: 3,
+            notice_seconds: 10,
+            images: Images::default(),
             commands: BTreeMap::new(),
             messages: BTreeMap::new(),
         }
@@ -61,7 +69,13 @@ impl Default for Settings {
 impl Settings {
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read_to_string(path) {
-            Ok(json) => Self::parse(&json),
+            Ok(json) => {
+                let mut settings = Self::parse(&json)?;
+                settings
+                    .images
+                    .load(path.parent().unwrap_or(Path::new("")))?;
+                Ok(settings)
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(format!("อ่านไฟล์ไม่ได้: {error}")),
         }
@@ -93,6 +107,10 @@ impl Settings {
             (
                 (1..=86_400).contains(&settings.idle_seconds),
                 "idle_seconds ต้องอยู่ระหว่าง 1-86400",
+            ),
+            (
+                (1..=300).contains(&settings.reply_seconds),
+                "reply_seconds ต้องอยู่ระหว่าง 1-300",
             ),
             (
                 (1..=300).contains(&settings.notice_seconds),
@@ -151,6 +169,14 @@ impl Settings {
         messages::fill(template, values)
     }
 
+    /// ข้อความในห้องเพลงแสดงนานเท่าไรก่อนลบตัวเอง
+    pub fn lifetime(&self, tone: Tone) -> Duration {
+        Duration::from_secs(match tone {
+            Tone::Normal => self.reply_seconds,
+            Tone::Warning | Tone::Error => self.notice_seconds,
+        })
+    }
+
     pub fn loop_name(&self, mode: LoopMode) -> String {
         let message = match mode {
             LoopMode::Off => Msg::LoopOff,
@@ -201,7 +227,8 @@ mod tests {
 
     #[test]
     fn shipped_file_is_valid() {
-        Settings::parse(include_str!("../config.json")).unwrap();
+        let settings = Settings::load(Path::new(FILE)).unwrap();
+        assert!(settings.images.idle.url().is_some());
     }
 
     #[test]
@@ -222,6 +249,7 @@ mod tests {
             (r#"{"default_volume": 101}"#, "default_volume"),
             (r#"{"playlist_limit": 0}"#, "playlist_limit"),
             (r#"{"idle_seconds": 0}"#, "idle_seconds"),
+            (r#"{"reply_seconds": 0}"#, "reply_seconds"),
             (r#"{"notice_seconds": 0}"#, "notice_seconds"),
             (r#"{"rom_name": "typo"}"#, "rom_name"),
         ] {
@@ -292,5 +320,13 @@ mod tests {
         ] {
             assert!(Settings::parse(json).unwrap_err().contains(problem));
         }
+    }
+
+    #[test]
+    fn problems_stay_longer_than_normal_replies() {
+        let seconds = |tone| Settings::default().lifetime(tone).as_secs();
+        assert_eq!(seconds(Tone::Normal), 3);
+        assert_eq!(seconds(Tone::Warning), 10);
+        assert_eq!(seconds(Tone::Error), 10);
     }
 }

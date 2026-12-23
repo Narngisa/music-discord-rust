@@ -1,0 +1,9 @@
+{
+  "room_name": "〔🦋〕music-room",
+  "room_topic": "วางลิงก์ YouTube เพื่อเพิ่มเพลง",
+  "embed_color": "#5865F2",
+  "default_volume": 50,
+  "playlist_limit": 20,
+  "idle_seconds": 120,
+  "notice_seconds": 8
+}

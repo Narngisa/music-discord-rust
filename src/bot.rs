@@ -8,8 +8,8 @@ use std::{
 
 use serenity::{
     all::{
-        ChannelId, ChannelType, Context, CreateAllowedMentions, CreateChannel, CreateMessage,
-        EditMessage, GuildId, Message, UserId,
+        Channel, ChannelId, ChannelType, Context, CreateAllowedMentions, CreateChannel,
+        CreateEmbed, CreateMessage, EditChannel, EditMessage, GuildId, Message, UserId,
     },
     async_trait,
 };
@@ -22,19 +22,24 @@ use tokio::sync::{Mutex, Notify};
 
 use crate::{
     links::{self, Link},
-    panel::{self, Action},
-    player::{LoopMode, PauseError, Player},
+    panel::{self, Action, Reply, Tone, View},
+    player::{PauseError, Player},
+    settings::Settings,
     store::{self, Panel},
     voice_rules::{Denied, IdleTimer, authorize, is_idle},
-    ytdlp::{self, PLAYLIST_LIMIT},
+    ytdlp,
 };
 
 const PANEL_FILE: &str = "data/panel.json";
-const NOTICE_TIME: Duration = Duration::from_secs(8);
+/// หน้าอื่นนอกจากหน้าหลักกลับเองเมื่อไม่มีใครกดต่อ
+const VIEW_TIME: Duration = Duration::from_secs(30);
+/// Discord จำกัดการเปลี่ยนชื่อห้อง (ราว 2 ครั้งต่อ 10 นาที) จึงไม่รอนาน
+const RENAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Bot {
     ctx: Context,
     pub guild: GuildId,
+    settings: Settings,
     voice: Arc<Songbird>,
     http: reqwest::Client,
     state: Mutex<State>,
@@ -42,23 +47,24 @@ pub struct Bot {
     panel_changed: Notify,
 }
 
-#[derive(Default)]
 struct State {
     player: Player,
     handle: Option<TrackHandle>,
     /// ห้องที่ใช้แจ้งเมื่อเพลงเล่นไม่ได้
     notice_channel: Option<ChannelId>,
     idle: IdleTimer,
-}
-
-pub struct Played {
-    pub message: String,
-    /// มีเรื่องที่ผู้ใช้ควรรู้ เช่น playlist ถูกตัด
-    pub warning: Option<String>,
+    view: View,
+    /// เวลาที่กลับหน้าหลัก
+    view_ends: Option<Instant>,
 }
 
 impl Bot {
-    pub fn start(ctx: Context, guild: GuildId, voice: Arc<Songbird>) -> Arc<Self> {
+    pub fn start(
+        ctx: Context,
+        guild: GuildId,
+        voice: Arc<Songbird>,
+        settings: Settings,
+    ) -> Arc<Self> {
         let panel = store::load(Path::new(PANEL_FILE)).unwrap_or_else(|error| {
             tracing::error!("read {PANEL_FILE}: {error}; run /setmusicroom again");
             None
@@ -68,45 +74,57 @@ impl Bot {
             guild,
             voice,
             http: reqwest::Client::new(),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                player: Player::new(settings.default_volume),
+                handle: None,
+                notice_channel: None,
+                idle: IdleTimer::default(),
+                view: View::Main,
+                view_ends: None,
+            }),
+            settings,
             panel: Mutex::new(panel),
             panel_changed: Notify::new(),
         });
         bot.panel_changed.notify_one();
         tokio::spawn(bot.clone().update_panel_forever());
-        tokio::spawn(bot.clone().watch_idle_forever());
+        tokio::spawn(bot.clone().watch_clock_forever());
         bot
+    }
+
+    pub fn embed(&self, reply: Reply) -> CreateEmbed {
+        reply.embed(self.settings.color())
     }
 
     // ---- คำสั่งและปุ่ม ----
 
-    pub async fn perform(self: &Arc<Self>, action: Action, user: UserId) -> String {
+    pub async fn perform(self: &Arc<Self>, action: Action, user: UserId) -> Reply {
         let mut state = self.state.lock().await;
         if !action.is_read_only()
             && let Err(denied) = self.authorize(user)
         {
-            return denied.message().into();
+            return Reply::warning(denied.message());
         }
 
         let reply = match action {
             Action::Queue => return panel::queue_reply(&state.player),
             Action::NowPlaying => return panel::now_playing(&state.player),
-            Action::Help => return panel::HELP.into(),
+            Action::Help => return panel::help(self.settings.playlist_limit),
             Action::Pause => match state.player.set_paused(true) {
                 Ok(()) => {
                     control(&state, TrackHandle::pause);
-                    "หยุดเพลงชั่วคราวแล้ว".into()
+                    Reply::normal("หยุดเพลงชั่วคราวแล้ว")
                 }
-                Err(PauseError::Unchanged) => "เพลงหยุดชั่วคราวอยู่แล้ว".into(),
-                Err(PauseError::NothingPlaying) => "ไม่มีเพลงเล่นอยู่".into(),
+                Err(PauseError::Unchanged) => Reply::warning("เพลงหยุดชั่วคราวอยู่แล้ว"),
+                Err(PauseError::NothingPlaying) => Reply::warning("ไม่มีเพลงเล่นอยู่"),
             },
             Action::Resume => match state.player.set_paused(false) {
                 Ok(()) => {
                     control(&state, TrackHandle::play);
-                    "เล่นเพลงต่อแล้ว".into()
+                    Reply::normal("เล่นเพลงต่อแล้ว")
                 }
-                Err(PauseError::Unchanged) => "เพลงกำลังเล่นอยู่แล้ว".into(),
-                Err(PauseError::NothingPlaying) => "ไม่มีเพลงเล่นอยู่".into(),
+                Err(PauseError::Unchanged) => Reply::warning("เพลงกำลังเล่นอยู่แล้ว"),
+                Err(PauseError::NothingPlaying) => Reply::warning("ไม่มีเพลงเล่นอยู่"),
             },
             Action::Skip => match state.player.skip() {
                 Some(track) => {
@@ -115,25 +133,29 @@ impl Bot {
                         Some(next) => format!("เพลงต่อไป: {}", panel::line(next)),
                         None => "ไม่มีเพลงถัดไป".into(),
                     };
-                    format!("ข้าม {} แล้ว\n{next}", panel::title(&track))
+                    Reply::normal(format!("ข้าม {} แล้ว\n{next}", panel::title(&track)))
                 }
-                None => "ไม่มีเพลงให้ข้าม".into(),
+                None => Reply::warning("ไม่มีเพลงให้ข้าม"),
             },
             Action::Stop => {
                 self.leave(&mut state).await;
-                "หยุดเพลง ล้างคิว และออกจากห้องเสียงแล้ว".into()
+                Reply::normal("หยุดเพลง ล้างคิว และออกจากห้องเสียงแล้ว")
+            }
+            Action::Jump(id) => {
+                if state.player.jump(id) {
+                    self.play_current(&mut state).await;
+                    let track = state.player.current().map(panel::line);
+                    Reply::normal(format!("ข้ามไปเล่น {}", track.unwrap_or_default()))
+                } else {
+                    Reply::warning("เพลงนี้ไม่อยู่ในคิวแล้ว")
+                }
             }
             Action::Loop(mode) => {
-                let mode: LoopMode = mode.unwrap_or_else(|| state.player.loop_mode().next());
                 state.player.set_loop(mode);
-                format!("Loop: {}", mode.name())
+                Reply::normal(format!("Loop: {}", mode.name()))
             }
             Action::SetVolume(volume) => {
                 state.player.set_volume(volume);
-                apply_volume(&state)
-            }
-            Action::ChangeVolume(delta) => {
-                state.player.change_volume(delta);
                 apply_volume(&state)
             }
         };
@@ -141,32 +163,78 @@ impl Bot {
         reply
     }
 
-    pub async fn play(
+    /// ทำตามปุ่มหรือเมนู แล้วพา Embed กลับหน้าหลัก คืนเฉพาะเรื่องที่ต้องบอกคนกด
+    pub async fn press(self: &Arc<Self>, action: Action, user: UserId) -> Option<Reply> {
+        let reply = self.perform(action, user).await;
+        if reply.tone != Tone::Normal {
+            return Some(reply);
+        }
+        self.show(View::Main).await;
+        None
+    }
+
+    /// เปลี่ยนหน้าของ Embed ห้องเพลง
+    pub async fn open(&self, view: View, user: UserId) -> Option<Reply> {
+        if view == View::Loop
+            && let Err(denied) = self.check_control(user)
+        {
+            return Some(denied);
+        }
+        self.show(view).await;
+        None
+    }
+
+    async fn show(&self, view: View) {
+        let mut state = self.state.lock().await;
+        state.view = view;
+        state.view_ends = (view != View::Main).then(|| Instant::now() + VIEW_TIME);
+        self.panel_changed.notify_one();
+    }
+
+    pub fn check_control(&self, user: UserId) -> Result<(), Reply> {
+        self.authorize(user)
+            .map(drop)
+            .map_err(|denied| Reply::warning(denied.message()))
+    }
+
+    /// ไม่รอ lock เพราะ Discord ให้เปิด popup ภายใน 3 วินาที
+    pub fn volume_now(&self) -> Option<u8> {
+        Some(self.state.try_lock().ok()?.player.volume())
+    }
+
+    pub async fn play(self: &Arc<Self>, link: &Link, user: UserId, channel: ChannelId) -> Reply {
+        self.try_play(link, user, channel)
+            .await
+            .unwrap_or_else(|problem| problem)
+    }
+
+    async fn try_play(
         self: &Arc<Self>,
         link: &Link,
         user: UserId,
         channel: ChannelId,
-    ) -> Result<Played, String> {
-        self.authorize(user).map_err(|denied| denied.message())?;
-        let found = ytdlp::resolve(link, user.get()).await?;
+    ) -> Result<Reply, Reply> {
+        let limit = self.settings.playlist_limit;
+        let denied = |denied: Denied| Reply::warning(denied.message());
+        self.authorize(user).map_err(denied)?;
+        let found = ytdlp::resolve(link, user.get(), limit)
+            .await
+            .map_err(Reply::error)?;
 
         let mut state = self.state.lock().await;
         // ตรวจซ้ำ เพราะคนหรือบอทอาจย้ายห้องระหว่างรอ yt-dlp
-        let voice_channel = self.authorize(user).map_err(|denied| denied.message())?;
-        self.join(voice_channel).await?;
+        let voice_channel = self.authorize(user).map_err(denied)?;
+        self.join(voice_channel).await.map_err(Reply::error)?;
 
-        let message = match found.tracks.as_slice() {
+        let mut lines = vec![match found.tracks.as_slice() {
             [track] => format!("เพิ่ม {} แล้ว", panel::line(track)),
             tracks => format!("เพิ่ม {} เพลงแล้ว", tracks.len()),
-        };
-        let mut warnings = Vec::new();
+        }];
         if found.truncated {
-            warnings.push(format!(
-                "playlist ยาวเกินกำหนด ใช้เฉพาะ {PLAYLIST_LIMIT} เพลงแรก"
-            ));
+            lines.push(format!("playlist ยาวเกินกำหนด ใช้เฉพาะ {limit} เพลงแรก"));
         }
         if found.unplayable > 0 {
-            warnings.push(format!(
+            lines.push(format!(
                 "ข้าม {} รายการที่เล่นไม่ได้หรือเป็นไลฟ์สด",
                 found.unplayable
             ));
@@ -177,9 +245,11 @@ impl Bot {
             self.play_current(&mut state).await;
         }
         self.panel_changed.notify_one();
-        Ok(Played {
-            message,
-            warning: (!warnings.is_empty()).then(|| warnings.join("\n")),
+        let text = lines.join("\n");
+        Ok(if lines.len() > 1 {
+            Reply::warning(text)
+        } else {
+            Reply::normal(text)
         })
     }
 
@@ -198,30 +268,27 @@ impl Bot {
         if let Err(error) = message.delete(&self.ctx).await {
             tracing::warn!("delete message in music room: {error}");
         }
-        let notice = match links::find_link(&message.content) {
-            None => Some("ห้องนี้รับเฉพาะลิงก์ YouTube".into()),
-            Some(link) => match self
-                .play(&link, message.author.id, message.channel_id)
-                .await
-            {
-                Ok(played) => played.warning,
-                Err(error) => Some(error),
-            },
+        let mut reply = match links::find_link(&message.content) {
+            None => Reply::warning("ห้องนี้รับเฉพาะลิงก์ YouTube"),
+            Some(link) => {
+                self.play(&link, message.author.id, message.channel_id)
+                    .await
+            }
         };
-        if let Some(text) = notice {
-            self.notify(
-                message.channel_id,
-                format!("<@{}> {text}", message.author.id),
-            );
+        // เพิ่มเพลงสำเร็จไม่ต้องแจ้ง เพราะ Embed ของห้องอัปเดตให้เห็นอยู่แล้ว
+        if reply.tone != Tone::Normal {
+            reply.text = format!("<@{}> {}", message.author.id, reply.text);
+            self.notify(message.channel_id, reply);
         }
     }
 
-    pub async fn set_music_room(&self) -> Result<String, serenity::Error> {
+    pub async fn set_music_room(&self) -> Result<Reply, serenity::Error> {
         let mut panel = self.panel.lock().await;
         let mut room = None;
         if let Some(saved) = *panel
-            && exists(self.ctx.http.get_channel(saved.channel_id).await)?.is_some()
+            && let Some(channel) = exists(self.ctx.http.get_channel(saved.channel_id).await)?
         {
+            let renamed = self.apply_room_settings(channel).await;
             let message = self
                 .ctx
                 .http
@@ -229,7 +296,11 @@ impl Bot {
                 .await;
             if exists(message)?.is_some() {
                 self.panel_changed.notify_one();
-                return Ok(format!("ใช้ห้องเดิม <#{}>", saved.channel_id));
+                let text = format!("ใช้ห้องเดิม <#{}>", saved.channel_id);
+                return Ok(match renamed {
+                    Ok(()) => Reply::normal(text),
+                    Err(problem) => Reply::warning(format!("{text}\n{problem}")),
+                });
             }
             room = Some(saved.channel_id);
         }
@@ -237,17 +308,17 @@ impl Bot {
         let channel_id = match room {
             Some(id) => id,
             None => {
-                let channel = CreateChannel::new("music-room")
+                let channel = CreateChannel::new(self.settings.channel_name())
                     .kind(ChannelType::Text)
-                    .topic("วางลิงก์ YouTube เพื่อเพิ่มเพลง");
+                    .topic(&self.settings.room_topic);
                 self.guild.create_channel(&self.ctx, channel).await?.id
             }
         };
         let content = {
             let state = self.state.lock().await;
             CreateMessage::new()
-                .embed(panel::embed(&state.player))
-                .components(panel::buttons())
+                .embed(self.panel_embed(&state))
+                .components(panel::components(&state.player, state.view))
         };
         let message = channel_id.send_message(&self.ctx, content).await?;
         let saved = Panel {
@@ -256,12 +327,44 @@ impl Bot {
         };
         *panel = Some(saved);
         Ok(match store::save(Path::new(PANEL_FILE), &saved) {
-            Ok(()) => format!("ห้องเพลงพร้อมใช้ที่ <#{channel_id}>"),
+            Ok(()) => Reply::normal(format!("ห้องเพลงพร้อมใช้ที่ <#{channel_id}>")),
             Err(error) => {
                 tracing::error!("write {PANEL_FILE}: {error}");
-                format!("ห้องเพลงพร้อมใช้ที่ <#{channel_id}> แต่บันทึกไฟล์ไม่ได้ บอทจะลืมห้องนี้หลังรีสตาร์ต")
+                Reply::warning(format!(
+                    "ห้องเพลงพร้อมใช้ที่ <#{channel_id}> แต่บันทึกไฟล์ไม่ได้ บอทจะลืมห้องนี้หลังรีสตาร์ต"
+                ))
             }
         })
+    }
+
+    fn panel_embed(&self, state: &State) -> CreateEmbed {
+        panel::embed(
+            &state.player,
+            state.view,
+            self.settings.playlist_limit,
+            self.settings.color(),
+        )
+    }
+
+    /// ปรับชื่อและคำอธิบายของห้องเดิมให้ตรงกับ `config.json`
+    async fn apply_room_settings(&self, channel: Channel) -> Result<(), &'static str> {
+        let Channel::Guild(mut channel) = channel else {
+            return Ok(());
+        };
+        let name = self.settings.channel_name();
+        let topic = self.settings.room_topic.trim();
+        if channel.name == name && channel.topic.as_deref().unwrap_or_default() == topic {
+            return Ok(());
+        }
+        let edit = channel.edit(&self.ctx, EditChannel::new().name(name).topic(topic));
+        match tokio::time::timeout(RENAME_TIMEOUT, edit).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                tracing::warn!("rename music room: {error}");
+                Err("แต่เปลี่ยนชื่อห้องไม่ได้ ตรวจสิทธิ์ Manage Channels")
+            }
+            Err(_) => Err("แต่ Discord จำกัดการเปลี่ยนชื่อห้อง ลองใหม่ใน 10 นาที"),
+        }
     }
 
     /// รวมการเปลี่ยนที่เกิดติดกันเป็นการแก้ Embed ครั้งเดียว ลดโอกาสชน rate limit
@@ -273,8 +376,8 @@ impl Bot {
                 let content = {
                     let state = self.state.lock().await;
                     EditMessage::new()
-                        .embed(panel::embed(&state.player))
-                        .components(panel::buttons())
+                        .embed(self.panel_embed(&state))
+                        .components(panel::components(&state.player, state.view))
                 };
                 if let Err(error) = saved
                     .channel_id
@@ -289,15 +392,17 @@ impl Bot {
     }
 
     /// ส่งข้อความสั้นที่ลบตัวเอง
-    fn notify(&self, channel: ChannelId, text: String) {
+    fn notify(&self, channel: ChannelId, reply: Reply) {
+        let embed = self.embed(reply);
+        let lifetime = Duration::from_secs(self.settings.notice_seconds);
         let ctx = self.ctx.clone();
         tokio::spawn(async move {
             let message = CreateMessage::new()
-                .content(text)
+                .embed(embed)
                 .allowed_mentions(CreateAllowedMentions::new());
             match channel.send_message(&ctx, message).await {
                 Ok(message) => {
-                    tokio::time::sleep(NOTICE_TIME).await;
+                    tokio::time::sleep(lifetime).await;
                     if let Err(error) = message.delete(&ctx).await {
                         tracing::warn!("delete notice: {error}");
                     }
@@ -370,7 +475,7 @@ impl Bot {
             {
                 self.notify(
                     channel,
-                    format!("เล่น {} ไม่ได้ ตัดออกจากคิวแล้ว", panel::title(&track)),
+                    Reply::error(format!("เล่น {} ไม่ได้ ตัดออกจากคิวแล้ว", panel::title(&track))),
                 );
             }
         } else {
@@ -414,16 +519,22 @@ impl Bot {
         }
     }
 
-    async fn watch_idle_forever(self: Arc<Self>) {
+    async fn watch_clock_forever(self: Arc<Self>) {
+        let limit = Duration::from_secs(self.settings.idle_seconds);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             tick.tick().await;
             let mut state = self.state.lock().await;
+            if state.view_ends.is_some_and(|end| Instant::now() >= end) {
+                state.view = View::Main;
+                state.view_ends = None;
+                self.panel_changed.notify_one();
+            }
             let idle = self
                 .listeners()
                 .is_some_and(|listeners| is_idle(listeners, state.player.current().is_some()));
-            if state.idle.update(idle, Instant::now()) {
-                tracing::info!("idle for two minutes; leaving voice");
+            if state.idle.update(idle, Instant::now(), limit) {
+                tracing::info!("idle; leaving voice");
                 self.leave(&mut state).await;
             }
         }
@@ -482,10 +593,10 @@ fn gain(volume: u8) -> f32 {
     f32::from(volume) / 100.0
 }
 
-fn apply_volume(state: &State) -> String {
+fn apply_volume(state: &State) -> Reply {
     let volume = state.player.volume();
     control(state, |handle| handle.set_volume(gain(volume)));
-    format!("Volume: {volume}%")
+    Reply::normal(format!("Volume: {volume}%"))
 }
 
 /// ถ้าเพลงเพิ่งจบพอดี คำสั่งจะล้มเหลว ซึ่งไม่เป็นไรเพราะ event จบเพลงจะตามมา

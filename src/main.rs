@@ -2,6 +2,7 @@ mod audio;
 mod bot;
 mod commands;
 mod config;
+mod images;
 mod links;
 mod messages;
 mod panel;
@@ -32,6 +33,7 @@ use crate::{
     messages::Msg,
     panel::{Action, Press, Reply},
     settings::Settings,
+    store::Store,
 };
 
 #[tokio::main]
@@ -53,7 +55,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match run(config, settings).await {
+    let store = match Store::open(Path::new(store::FILE)) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("เปิดฐานข้อมูล {} ไม่ได้: {error}", store::FILE);
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(config, settings, store).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!("{error}");
@@ -62,7 +71,7 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(config: config::Config, settings: Settings) -> Result<(), Error> {
+async fn run(config: config::Config, settings: Settings, store: Store) -> Result<(), Error> {
     let guild = config.guild;
     let voice = Songbird::serenity();
     let running_bot = Arc::new(OnceCell::<Arc<Bot>>::new());
@@ -96,7 +105,7 @@ async fn run(config: config::Config, settings: Settings) -> Result<(), Error> {
                         Err(error) => tracing::warn!("clear global commands: {error}"),
                     }
                     tracing::info!("logged in as {}", ready.user.name);
-                    let bot = Bot::start(ctx.clone(), guild, voice, settings);
+                    let bot = Bot::start(ctx.clone(), guild, voice, settings, store)?;
                     let _ = running_bot.set(bot.clone());
                     Ok(bot)
                 })
@@ -226,8 +235,10 @@ async fn submit_popup(
 
 /// ข้อความที่เห็นเฉพาะคนกด
 fn private(bot: &Bot, reply: Reply) -> CreateInteractionResponseFollowup {
+    let (embed, file) = bot.embed(reply);
     CreateInteractionResponseFollowup::new()
-        .embed(bot.embed(reply))
+        .embed(embed)
+        .files(file)
         .ephemeral(true)
 }
 
@@ -240,9 +251,7 @@ async fn handle_error(error: FrameworkError<'_, Arc<Bot>, Error>) {
         }
         FrameworkError::MissingUserPermissions { ctx, .. } => {
             let text = ctx.data().settings.text(Msg::AdminOnly, &[]);
-            let reply = poise::CreateReply::default()
-                .embed(ctx.data().embed(Reply::warning(text)))
-                .ephemeral(true);
+            let reply = commands::private(ctx.data(), Reply::warning(text));
             ctx.send(reply).await.map(drop)
         }
         // รายละเอียดอยู่ใน log เท่านั้น ไม่ส่งให้ผู้ใช้

@@ -5,5 +5,15 @@ edition = "2024"
 
 [dependencies]
 dotenvy = "0.15.7"
-serenity = "0.12"
-tokio = { version = "1.21.2", features = ["macros", "rt-multi-thread"] }
+poise = "0.7.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serenity = "0.12.5"
+songbird = "0.6.1"
+# ไม่ได้เรียกตรง ๆ: เปิดตัวถอดรหัสให้ songbird (WebM/MP4/AAC จาก YouTube)
+symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mkv"] }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"

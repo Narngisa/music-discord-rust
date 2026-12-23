@@ -9,19 +9,20 @@ use std::{
 use serenity::{
     all::{
         Channel, ChannelId, ChannelType, Context, CreateAllowedMentions, CreateChannel,
-        CreateEmbed, CreateMessage, EditChannel, EditMessage, GuildId, Message, UserId,
+        CreateEmbed, CreateMessage, EditChannel, GuildId, Message, UserId,
     },
     async_trait,
 };
 use songbird::{
     Event, EventContext, EventHandler, Songbird, TrackEvent,
-    input::YoutubeDl,
     tracks::{PlayMode, TrackHandle},
 };
 use tokio::sync::{Mutex, Notify};
 
 use crate::{
+    audio::Streams,
     links::{self, Link},
+    messages::Msg,
     panel::{self, Action, Reply, Tone, View},
     player::{PauseError, Player},
     settings::Settings,
@@ -39,9 +40,12 @@ const RENAME_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Bot {
     ctx: Context,
     pub guild: GuildId,
-    settings: Settings,
+    pub settings: Settings,
     voice: Arc<Songbird>,
-    http: reqwest::Client,
+    streams: Arc<Streams>,
+    /// หาเพลงทีละลิงก์ คิวจึงเรียงตามลำดับที่สั่ง และไม่เปิด yt-dlp พร้อมกันหลายตัว
+    /// ต้อง lock ก่อน `state` เสมอ
+    lookup: Mutex<()>,
     state: Mutex<State>,
     panel: Mutex<Option<Panel>>,
     panel_changed: Notify,
@@ -66,14 +70,15 @@ impl Bot {
         settings: Settings,
     ) -> Arc<Self> {
         let panel = store::load(Path::new(PANEL_FILE)).unwrap_or_else(|error| {
-            tracing::error!("read {PANEL_FILE}: {error}; run /setmusicroom again");
+            tracing::error!("read {PANEL_FILE}: {error}; set up the music room again");
             None
         });
         let bot = Arc::new(Self {
             ctx,
             guild,
             voice,
-            http: reqwest::Client::new(),
+            streams: Arc::default(),
+            lookup: Mutex::new(()),
             state: Mutex::new(State {
                 player: Player::new(settings.default_volume),
                 handle: None,
@@ -96,6 +101,18 @@ impl Bot {
         reply.embed(self.settings.color())
     }
 
+    fn normal(&self, message: Msg, values: &[(&str, &str)]) -> Reply {
+        Reply::normal(self.settings.text(message, values))
+    }
+
+    fn warning(&self, message: Msg) -> Reply {
+        Reply::warning(self.settings.text(message, &[]))
+    }
+
+    fn error(&self, message: Msg) -> Reply {
+        Reply::error(self.settings.text(message, &[]))
+    }
+
     // ---- คำสั่งและปุ่ม ----
 
     pub async fn perform(self: &Arc<Self>, action: Action, user: UserId) -> Reply {
@@ -103,64 +120,86 @@ impl Bot {
         if !action.is_read_only()
             && let Err(denied) = self.authorize(user)
         {
-            return Reply::warning(denied.message());
+            return self.warning(denied.message());
         }
 
         let reply = match action {
-            Action::Queue => return panel::queue_reply(&state.player),
-            Action::NowPlaying => return panel::now_playing(&state.player),
-            Action::Help => return panel::help(self.settings.playlist_limit),
+            Action::Queue => return panel::queue_reply(&state.player, &self.settings),
+            Action::NowPlaying => return panel::now_playing(&state.player, &self.settings),
+            Action::Help => return panel::help(&self.settings),
             Action::Pause => match state.player.set_paused(true) {
                 Ok(()) => {
                     control(&state, TrackHandle::pause);
-                    Reply::normal("หยุดเพลงชั่วคราวแล้ว")
+                    self.normal(Msg::Paused, &[])
                 }
-                Err(PauseError::Unchanged) => Reply::warning("เพลงหยุดชั่วคราวอยู่แล้ว"),
-                Err(PauseError::NothingPlaying) => Reply::warning("ไม่มีเพลงเล่นอยู่"),
+                Err(PauseError::Unchanged) => self.warning(Msg::AlreadyPaused),
+                Err(PauseError::NothingPlaying) => self.warning(Msg::NothingPlaying),
             },
             Action::Resume => match state.player.set_paused(false) {
                 Ok(()) => {
                     control(&state, TrackHandle::play);
-                    Reply::normal("เล่นเพลงต่อแล้ว")
+                    self.normal(Msg::Resumed, &[])
                 }
-                Err(PauseError::Unchanged) => Reply::warning("เพลงกำลังเล่นอยู่แล้ว"),
-                Err(PauseError::NothingPlaying) => Reply::warning("ไม่มีเพลงเล่นอยู่"),
+                Err(PauseError::Unchanged) => self.warning(Msg::AlreadyPlaying),
+                Err(PauseError::NothingPlaying) => self.warning(Msg::NothingPlaying),
             },
             Action::Skip => match state.player.skip() {
                 Some(track) => {
                     self.play_current(&mut state).await;
+                    let skipped = [("title", &*panel::title(&track))];
                     let next = match state.player.current() {
-                        Some(next) => format!("เพลงต่อไป: {}", panel::line(next)),
-                        None => "ไม่มีเพลงถัดไป".into(),
+                        Some(next) => {
+                            let line = panel::line(next, &self.settings);
+                            self.settings.text(Msg::NextTrack, &[("title", &line)])
+                        }
+                        None => self.settings.text(Msg::NoNext, &[]),
                     };
-                    Reply::normal(format!("ข้าม {} แล้ว\n{next}", panel::title(&track)))
+                    let skipped = self.settings.text(Msg::Skipped, &skipped);
+                    Reply::normal(format!("{skipped}\n{next}"))
                 }
-                None => Reply::warning("ไม่มีเพลงให้ข้าม"),
+                None => self.warning(Msg::NothingToSkip),
             },
+            Action::Previous => {
+                if state.player.go_back() {
+                    self.play_current(&mut state).await;
+                    self.normal(Msg::WentBack, &[("title", &self.current_line(&state))])
+                } else {
+                    self.warning(Msg::NoPrevious)
+                }
+            }
             Action::Stop => {
                 self.leave(&mut state).await;
-                Reply::normal("หยุดเพลง ล้างคิว และออกจากห้องเสียงแล้ว")
+                self.normal(Msg::Stopped, &[])
             }
             Action::Jump(id) => {
                 if state.player.jump(id) {
                     self.play_current(&mut state).await;
-                    let track = state.player.current().map(panel::line);
-                    Reply::normal(format!("ข้ามไปเล่น {}", track.unwrap_or_default()))
+                    self.normal(Msg::Jumped, &[("title", &self.current_line(&state))])
                 } else {
-                    Reply::warning("เพลงนี้ไม่อยู่ในคิวแล้ว")
+                    self.warning(Msg::NotInQueue)
                 }
             }
             Action::Loop(mode) => {
                 state.player.set_loop(mode);
-                Reply::normal(format!("Loop: {}", mode.name()))
+                self.normal(Msg::LoopSet, &[("mode", &self.settings.loop_name(mode))])
             }
             Action::SetVolume(volume) => {
                 state.player.set_volume(volume);
-                apply_volume(&state)
+                let volume = state.player.volume();
+                control(&state, |handle| handle.set_volume(gain(volume)));
+                self.normal(Msg::VolumeSet, &[("volume", &volume.to_string())])
             }
         };
         self.panel_changed.notify_one();
         reply
+    }
+
+    fn current_line(&self, state: &State) -> String {
+        state
+            .player
+            .current()
+            .map(|track| panel::line(track, &self.settings))
+            .unwrap_or_default()
     }
 
     /// ทำตามปุ่มหรือเมนู แล้วพา Embed กลับหน้าหลัก คืนเฉพาะเรื่องที่ต้องบอกคนกด
@@ -194,7 +233,7 @@ impl Bot {
     pub fn check_control(&self, user: UserId) -> Result<(), Reply> {
         self.authorize(user)
             .map(drop)
-            .map_err(|denied| Reply::warning(denied.message()))
+            .map_err(|denied| self.warning(denied.message()))
     }
 
     /// ไม่รอ lock เพราะ Discord ให้เปิด popup ภายใน 3 วินาที
@@ -215,34 +254,50 @@ impl Bot {
         channel: ChannelId,
     ) -> Result<Reply, Reply> {
         let limit = self.settings.playlist_limit;
-        let denied = |denied: Denied| Reply::warning(denied.message());
+        let denied = |denied: Denied| self.warning(denied.message());
         self.authorize(user).map_err(denied)?;
+        let _turn = self.lookup.lock().await;
         let found = ytdlp::resolve(link, user.get(), limit)
             .await
-            .map_err(Reply::error)?;
+            .map_err(|problem| self.error(problem))?;
 
         let mut state = self.state.lock().await;
         // ตรวจซ้ำ เพราะคนหรือบอทอาจย้ายห้องระหว่างรอ yt-dlp
         let voice_channel = self.authorize(user).map_err(denied)?;
-        self.join(voice_channel).await.map_err(Reply::error)?;
+        self.join(voice_channel)
+            .await
+            .map_err(|problem| self.error(problem))?;
 
         let mut lines = vec![match found.tracks.as_slice() {
-            [track] => format!("เพิ่ม {} แล้ว", panel::line(track)),
-            tracks => format!("เพิ่ม {} เพลงแล้ว", tracks.len()),
+            [track] => {
+                let line = panel::line(track, &self.settings);
+                self.settings.text(Msg::AddedOne, &[("title", &line)])
+            }
+            tracks => {
+                let count = tracks.len().to_string();
+                self.settings.text(Msg::AddedMany, &[("count", &count)])
+            }
         }];
         if found.truncated {
-            lines.push(format!("playlist ยาวเกินกำหนด ใช้เฉพาะ {limit} เพลงแรก"));
+            let limit = limit.to_string();
+            lines.push(self.settings.text(Msg::PlaylistCut, &[("limit", &limit)]));
         }
         if found.unplayable > 0 {
-            lines.push(format!(
-                "ข้าม {} รายการที่เล่นไม่ได้หรือเป็นไลฟ์สด",
-                found.unplayable
-            ));
+            let count = found.unplayable.to_string();
+            lines.push(
+                self.settings
+                    .text(Msg::UnplayableSkipped, &[("count", &count)]),
+            );
         }
 
+        if let (Some(stream), [track]) = (found.stream, found.tracks.as_slice()) {
+            self.streams.insert(track.url.clone(), stream).await;
+        }
         state.notice_channel = Some(channel);
         if state.player.enqueue(found.tracks) {
             self.play_current(&mut state).await;
+        } else {
+            self.prepare_next(&state).await;
         }
         self.panel_changed.notify_one();
         let text = lines.join("\n");
@@ -269,7 +324,7 @@ impl Bot {
             tracing::warn!("delete message in music room: {error}");
         }
         let mut reply = match links::find_link(&message.content) {
-            None => Reply::warning("ห้องนี้รับเฉพาะลิงก์ YouTube"),
+            None => self.warning(Msg::OnlyYoutube),
             Some(link) => {
                 self.play(&link, message.author.id, message.channel_id)
                     .await
@@ -277,7 +332,9 @@ impl Bot {
         };
         // เพิ่มเพลงสำเร็จไม่ต้องแจ้ง เพราะ Embed ของห้องอัปเดตให้เห็นอยู่แล้ว
         if reply.tone != Tone::Normal {
-            reply.text = format!("<@{}> {}", message.author.id, reply.text);
+            let user = format!("<@{}>", message.author.id);
+            let values = [("user", &*user), ("message", &*reply.text)];
+            reply.text = self.settings.text(Msg::Notice, &values);
             self.notify(message.channel_id, reply);
         }
     }
@@ -296,10 +353,16 @@ impl Bot {
                 .await;
             if exists(message)?.is_some() {
                 self.panel_changed.notify_one();
-                let text = format!("ใช้ห้องเดิม <#{}>", saved.channel_id);
+                let channel = format!("<#{}>", saved.channel_id);
+                let text = self
+                    .settings
+                    .text(Msg::RoomReused, &[("channel", &channel)]);
                 return Ok(match renamed {
                     Ok(()) => Reply::normal(text),
-                    Err(problem) => Reply::warning(format!("{text}\n{problem}")),
+                    Err(problem) => {
+                        let problem = self.settings.text(problem, &[]);
+                        Reply::warning(format!("{text}\n{problem}"))
+                    }
                 });
             }
             room = Some(saved.channel_id);
@@ -314,40 +377,53 @@ impl Bot {
                 self.guild.create_channel(&self.ctx, channel).await?.id
             }
         };
-        let content = {
-            let state = self.state.lock().await;
-            CreateMessage::new()
-                .embed(self.panel_embed(&state))
-                .components(panel::components(&state.player, state.view))
-        };
-        let message = channel_id.send_message(&self.ctx, content).await?;
-        let saved = Panel {
-            channel_id,
-            message_id: message.id,
-        };
+        let saved = self.send_panel(channel_id).await?;
         *panel = Some(saved);
+        let channel = format!("<#{channel_id}>");
+        let values = [("channel", &*channel)];
         Ok(match store::save(Path::new(PANEL_FILE), &saved) {
-            Ok(()) => Reply::normal(format!("ห้องเพลงพร้อมใช้ที่ <#{channel_id}>")),
+            Ok(()) => self.normal(Msg::RoomReady, &values),
             Err(error) => {
                 tracing::error!("write {PANEL_FILE}: {error}");
-                Reply::warning(format!(
-                    "ห้องเพลงพร้อมใช้ที่ <#{channel_id}> แต่บันทึกไฟล์ไม่ได้ บอทจะลืมห้องนี้หลังรีสตาร์ต"
-                ))
+                Reply::warning(self.settings.text(Msg::RoomNotSaved, &values))
             }
         })
     }
 
-    fn panel_embed(&self, state: &State) -> CreateEmbed {
-        panel::embed(
-            &state.player,
-            state.view,
-            self.settings.playlist_limit,
-            self.settings.color(),
-        )
+    async fn send_panel(&self, channel_id: ChannelId) -> Result<Panel, serenity::Error> {
+        let body = {
+            let state = self.state.lock().await;
+            panel::message(&state.player, state.view, &self.settings)
+        };
+        let message = self
+            .ctx
+            .http
+            .send_message(channel_id, Vec::new(), &body)
+            .await?;
+        Ok(Panel {
+            channel_id,
+            message_id: message.id,
+        })
+    }
+
+    /// ข้อความเดิมแก้เป็นรูปแบบใหม่ไม่ได้: ส่งอันใหม่ให้สำเร็จก่อน แล้วจึงลบอันเก่า
+    async fn replace_panel(&self, old: Panel) -> Result<(), serenity::Error> {
+        let mut panel = self.panel.lock().await;
+        if *panel != Some(old) {
+            return Ok(());
+        }
+        let new = self.send_panel(old.channel_id).await?;
+        *panel = Some(new);
+        if let Err(error) = store::save(Path::new(PANEL_FILE), &new) {
+            tracing::error!("write {PANEL_FILE}: {error}");
+        }
+        old.channel_id
+            .delete_message(&self.ctx, old.message_id)
+            .await
     }
 
     /// ปรับชื่อและคำอธิบายของห้องเดิมให้ตรงกับ `config.json`
-    async fn apply_room_settings(&self, channel: Channel) -> Result<(), &'static str> {
+    async fn apply_room_settings(&self, channel: Channel) -> Result<(), Msg> {
         let Channel::Guild(mut channel) = channel else {
             return Ok(());
         };
@@ -361,9 +437,9 @@ impl Bot {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 tracing::warn!("rename music room: {error}");
-                Err("แต่เปลี่ยนชื่อห้องไม่ได้ ตรวจสิทธิ์ Manage Channels")
+                Err(Msg::RenameFailed)
             }
-            Err(_) => Err("แต่ Discord จำกัดการเปลี่ยนชื่อห้อง ลองใหม่ใน 10 นาที"),
+            Err(_) => Err(Msg::RenameLimited),
         }
     }
 
@@ -373,18 +449,22 @@ impl Bot {
             self.panel_changed.notified().await;
             let saved = *self.panel.lock().await;
             if let Some(saved) = saved {
-                let content = {
+                let body = {
                     let state = self.state.lock().await;
-                    EditMessage::new()
-                        .embed(self.panel_embed(&state))
-                        .components(panel::components(&state.player, state.view))
+                    panel::edit(&state.player, state.view, &self.settings)
                 };
-                if let Err(error) = saved
-                    .channel_id
-                    .edit_message(&self.ctx, saved.message_id, content)
-                    .await
-                {
+                let edited = self
+                    .ctx
+                    .http
+                    .edit_message(saved.channel_id, saved.message_id, &body, Vec::new())
+                    .await;
+                if let Err(error) = edited {
                     tracing::warn!("update music panel: {error}");
+                    if has_status(&error, 400)
+                        && let Err(error) = self.replace_panel(saved).await
+                    {
+                        tracing::error!("replace music panel: {error}");
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -414,7 +494,7 @@ impl Bot {
 
     // ---- เสียง ----
 
-    async fn join(&self, channel: ChannelId) -> Result<(), String> {
+    async fn join(&self, channel: ChannelId) -> Result<(), Msg> {
         if let Some(call) = self.voice.get(self.guild)
             && call.lock().await.current_connection().is_some()
         {
@@ -430,7 +510,7 @@ impl Bot {
             Err(error) => {
                 tracing::error!("join voice: {error}");
                 self.disconnect().await;
-                Err("เข้าห้องเสียงไม่ได้ ตรวจสิทธิ์ Connect และ Speak ของบอท".into())
+                Err(Msg::JoinFailed)
             }
         }
     }
@@ -448,20 +528,51 @@ impl Bot {
             state.player.stop();
             return;
         };
-        let input = YoutubeDl::new(self.http.clone(), track.url.clone())
-            .user_args(vec!["--match-filter".into(), "!is_live".into()]);
+        let input = self.streams.input(track.url.clone());
         let audio = songbird::tracks::Track::from(input).volume(gain(state.player.volume()));
         let handle = call.lock().await.play(audio);
-        for event in [TrackEvent::End, TrackEvent::Error] {
-            let ended = TrackEnded {
+        for event in [TrackEvent::Playable, TrackEvent::End, TrackEvent::Error] {
+            let watcher = TrackWatcher {
                 bot: self.clone(),
                 play_id: state.player.play_id(),
+                ready: event == TrackEvent::Playable,
             };
-            if let Err(error) = handle.add_event(Event::Track(event), ended) {
+            if let Err(error) = handle.add_event(Event::Track(event), watcher) {
                 tracing::error!("watch track: {error}");
             }
         }
         state.handle = Some(handle);
+        self.prepare_next(state).await;
+    }
+
+    /// หา URL ของเพลงถัดไปไว้ก่อน และเก็บของเพลงปัจจุบันกับเพลงก่อนหน้าไว้เผื่อเล่นซ้ำ
+    async fn prepare_next(&self, state: &State) {
+        let next = state.player.queue().front().map(|track| track.url.clone());
+        let current = state.player.current().map(|track| track.url.clone());
+        let previous = state.player.previous().map(|track| track.url.clone());
+        let keep: Vec<_> = current
+            .into_iter()
+            .chain(next.clone())
+            .chain(previous)
+            .collect();
+        self.streams.keep_only(&keep).await;
+        if let Some(next) = next {
+            let streams = self.streams.clone();
+            tokio::spawn(async move {
+                // ถ้าพลาดจะลองใหม่ตอนถึงคิว
+                if let Err(error) = streams.get(&next).await {
+                    tracing::warn!("prepare next track: {error:?}");
+                }
+            });
+        }
+    }
+
+    async fn track_ready(self: Arc<Self>, play_id: u64) {
+        let mut state = self.state.lock().await;
+        if state.player.play_id() == play_id {
+            state.player.set_ready();
+            self.panel_changed.notify_one();
+        }
     }
 
     async fn track_ended(self: Arc<Self>, play_id: u64, failed: bool) {
@@ -473,10 +584,9 @@ impl Bot {
             if let Some(track) = state.player.fail()
                 && let Some(channel) = state.notice_channel
             {
-                self.notify(
-                    channel,
-                    Reply::error(format!("เล่น {} ไม่ได้ ตัดออกจากคิวแล้ว", panel::title(&track))),
-                );
+                let title = panel::title(&track);
+                let text = self.settings.text(Msg::TrackFailed, &[("title", &title)]);
+                self.notify(channel, Reply::error(text));
             }
         } else {
             state.player.finish();
@@ -567,14 +677,20 @@ impl Bot {
     }
 }
 
-struct TrackEnded {
+struct TrackWatcher {
     bot: Arc<Bot>,
     play_id: u64,
+    /// เฝ้าตอนเสียงพร้อม ไม่ใช่ตอนจบ
+    ready: bool,
 }
 
 #[async_trait]
-impl EventHandler for TrackEnded {
+impl EventHandler for TrackWatcher {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        if self.ready {
+            tokio::spawn(self.bot.clone().track_ready(self.play_id));
+            return None;
+        }
         // เพลงที่ error ส่งทั้ง End และ Error จึงดูจากสถานะจริง ไม่ใช่ชื่อ event
         let mut failed = false;
         if let EventContext::Track([(state, _), ..]) = ctx
@@ -593,12 +709,6 @@ fn gain(volume: u8) -> f32 {
     f32::from(volume) / 100.0
 }
 
-fn apply_volume(state: &State) -> Reply {
-    let volume = state.player.volume();
-    control(state, |handle| handle.set_volume(gain(volume)));
-    Reply::normal(format!("Volume: {volume}%"))
-}
-
 /// ถ้าเพลงเพิ่งจบพอดี คำสั่งจะล้มเหลว ซึ่งไม่เป็นไรเพราะ event จบเพลงจะตามมา
 fn control(state: &State, command: impl FnOnce(&TrackHandle) -> songbird::tracks::TrackResult<()>) {
     if let Some(Err(error)) = state.handle.as_ref().map(command) {
@@ -610,11 +720,12 @@ fn control(state: &State, command: impl FnOnce(&TrackHandle) -> songbird::tracks
 fn exists<T>(result: Result<T, serenity::Error>) -> Result<Option<T>, serenity::Error> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(serenity::Error::Http(error))
-            if error.status_code().is_some_and(|code| code.as_u16() == 404) =>
-        {
-            Ok(None)
-        }
+        Err(error) if has_status(&error, 404) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn has_status(error: &serenity::Error, code: u16) -> bool {
+    matches!(error, serenity::Error::Http(error)
+        if error.status_code().is_some_and(|status| status.as_u16() == code))
 }

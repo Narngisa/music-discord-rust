@@ -1,107 +1,167 @@
-use std::env;
-use std::process::ExitCode;
+mod bot;
+mod commands;
+mod config;
+mod links;
+mod panel;
+mod player;
+mod store;
+mod voice_rules;
+mod ytdlp;
 
-use serenity::async_trait;
-use serenity::model::Timestamp;
-use serenity::model::id::GuildId;
-use serenity::prelude::*;
+use std::{process::ExitCode, sync::Arc};
 
-struct Handler {
-    guild_id: GuildId,
-}
+use poise::FrameworkError;
+use serenity::all::{
+    Client, ComponentInteraction, EditInteractionResponse, FullEvent, GatewayIntents, Interaction,
+};
+use songbird::{SerenityInit, Songbird};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::OnceCell,
+};
+use tracing_subscriber::EnvFilter;
 
-#[async_trait]
-impl EventHandler for Handler {
-    async fn ready(&self, ctx: Context, _ready: serenity::model::gateway::Ready) {
-        let commands = [("ping", "Pong ?"), ("hello", "Say hello")];
-        for (name, description) in commands {
-            let command = serenity::builder::CreateCommand::new(name).description(description);
-            if let Err(error) = self.guild_id.create_command(&ctx.http, command).await {
-                eprintln!(
-                    "Could not register /{name} in guild {}: {error}",
-                    self.guild_id
-                );
-            }
-        }
-    }
-
-    async fn interaction_create(
-        &self,
-        ctx: Context,
-        interaction: serenity::model::application::Interaction,
-    ) {
-        let serenity::model::application::Interaction::Command(command) = interaction else {
-            return;
-        };
-        if command.guild_id != Some(self.guild_id) {
-            return;
-        }
-
-        let name = command.data.name.as_str();
-        let content = match name {
-            "ping" => {
-                let received_at = Timestamp::now().timestamp_millis();
-                let created_at = command.id.created_at().timestamp_millis();
-                let latency_ms = received_at.saturating_sub(created_at).max(0);
-                format!("Pong! Latency: {latency_ms} ms")
-            }
-            "hello" => "Hello!".to_owned(),
-            _ => return,
-        };
-        let message = serenity::builder::CreateInteractionResponseMessage::new().content(content);
-        let response = serenity::builder::CreateInteractionResponse::Message(message);
-
-        if let Err(error) = command.create_response(&ctx.http, response).await {
-            eprintln!("Could not reply to /{name}: {error}");
-        }
-    }
-}
+use crate::{bot::Bot, commands::Error, panel::Action};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    if env::var_os("DISCORD_TOKEN").is_none() || env::var_os("GUILD_ID").is_none() {
-        if let Err(error) = dotenvy::dotenv() {
-            if !error.not_found() {
-                eprintln!(
-                    "Could not load .env. Check that it is readable and contains valid assignments."
-                );
-                return ExitCode::FAILURE;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    let config = match config::load() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(config).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(config: config::Config) -> Result<(), Error> {
+    let guild = config.guild;
+    let voice = Songbird::serenity();
+    let running_bot = Arc::new(OnceCell::<Arc<Bot>>::new());
+
+    let framework = poise::Framework::builder()
+        .options(poise::FrameworkOptions {
+            commands: commands::all(),
+            command_check: Some(|ctx| {
+                Box::pin(async move { Ok(ctx.guild_id() == Some(ctx.data().guild)) })
+            }),
+            event_handler: |ctx, event| {
+                Box::pin(
+                    async move { handle_event(ctx.serenity_context, event, ctx.user_data).await },
+                )
+            },
+            on_error: |error| Box::pin(handle_error(error)),
+            allowed_mentions: Some(serenity::all::CreateAllowedMentions::new()),
+            initialize_owners: false,
+            ..Default::default()
+        })
+        .setup({
+            let voice = voice.clone();
+            let running_bot = running_bot.clone();
+            move |ctx, ready, framework| {
+                Box::pin(async move {
+                    let commands = &framework.options().commands;
+                    poise::builtins::register_in_guild(ctx, commands, guild).await?;
+                    tracing::info!("logged in as {}", ready.user.name);
+                    let bot = Bot::start(ctx.clone(), guild, voice);
+                    let _ = running_bot.set(bot.clone());
+                    Ok(bot)
+                })
             }
-        }
-    }
+        })
+        .build();
 
-    let token = match env::var("DISCORD_TOKEN") {
-        Ok(token) if !token.trim().is_empty() => token,
-        _ => {
-            eprintln!("Set DISCORD_TOKEN in your environment or in the project's .env file.");
-            return ExitCode::FAILURE;
-        }
-    };
-    let guild_id = match env::var("GUILD_ID")
-        .ok()
-        .and_then(|id| id.parse::<u64>().ok())
-    {
-        Some(id) if id != 0 => GuildId::new(id),
-        _ => {
-            eprintln!("Set GUILD_ID to your Discord server ID in the environment or in .env.");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    // Set gateway intents, which decides what events the bot will be notified about
-    let intents = GatewayIntents::GUILD_MESSAGES
-        | GatewayIntents::DIRECT_MESSAGES
+    let intents = GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_VOICE_STATES
+        | GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT;
+    let mut client = Client::builder(&config.token, intents)
+        .framework(framework)
+        .register_songbird_with(voice)
+        .await?;
 
-    // Create a new instance of the Client, logging in as a bot.
-    let mut client = Client::builder(&token, intents)
-        .event_handler(Handler { guild_id })
-        .await
-        .expect("Err creating client");
+    let shards = client.shard_manager.clone();
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        tracing::info!("shutting down");
+        if let Some(bot) = running_bot.get() {
+            bot.shutdown().await;
+        }
+        shards.shutdown_all().await;
+    });
+    client.start().await?;
+    Ok(())
+}
 
-    // Start listening for events by starting a single shard
-    if let Err(why) = client.start().await {
-        println!("Client error: {why:?}");
+async fn handle_event(
+    ctx: &serenity::all::Context,
+    event: &FullEvent,
+    bot: &Arc<Bot>,
+) -> Result<(), Error> {
+    match event {
+        FullEvent::Message { new_message } => bot.room_message(new_message).await,
+        FullEvent::InteractionCreate {
+            interaction: Interaction::Component(component),
+        } => press_button(ctx, component, bot).await?,
+        FullEvent::VoiceStateUpdate { new, .. }
+            if new.channel_id.is_none() && new.user_id == ctx.cache.current_user().id =>
+        {
+            bot.disconnected().await;
+        }
+        _ => {}
     }
-    ExitCode::SUCCESS
+    Ok(())
+}
+
+async fn press_button(
+    ctx: &serenity::all::Context,
+    component: &ComponentInteraction,
+    bot: &Arc<Bot>,
+) -> Result<(), Error> {
+    if component.guild_id != Some(bot.guild) {
+        return Ok(());
+    }
+    let Some(action) = Action::from_button(&component.data.custom_id) else {
+        return Ok(());
+    };
+    component.defer_ephemeral(ctx).await?;
+    let reply = bot.perform(action, component.user.id).await;
+    component
+        .edit_response(ctx, EditInteractionResponse::new().content(reply))
+        .await?;
+    Ok(())
+}
+
+async fn handle_error(error: FrameworkError<'_, Arc<Bot>, Error>) {
+    let result = match error {
+        FrameworkError::MissingUserPermissions { ctx, .. } => {
+            let reply = poise::CreateReply::default()
+                .content("คำสั่งนี้ใช้ได้เฉพาะแอดมิน")
+                .ephemeral(true);
+            ctx.send(reply).await.map(drop)
+        }
+        // รายละเอียดอยู่ใน log เท่านั้น ไม่ส่งให้ผู้ใช้
+        FrameworkError::Command { ctx, error, .. } => {
+            tracing::error!("/{}: {error}", ctx.command().name);
+            Ok(())
+        }
+        error => poise::builtins::on_error(error).await,
+    };
+    if let Err(error) = result {
+        tracing::error!("report error: {error}");
+    }
 }

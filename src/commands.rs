@@ -65,10 +65,18 @@ async fn perform(ctx: Context<'_>, action: Action) -> Result<(), Error> {
 }
 
 async fn send(ctx: Context<'_>, reply: Reply) -> Result<(), Error> {
-    let embed = ctx.data().embed(reply);
-    ctx.send(poise::CreateReply::default().embed(embed).ephemeral(true))
-        .await?;
+    ctx.send(private(ctx.data(), reply)).await?;
     Ok(())
+}
+
+/// คำตอบที่เห็นเฉพาะคนสั่ง
+pub fn private(bot: &Bot, reply: Reply) -> poise::CreateReply {
+    let (embed, file) = bot.embed(reply);
+    let message = poise::CreateReply::default().embed(embed).ephemeral(true);
+    match file {
+        Some(file) => message.attachment(file),
+        None => message,
+    }
 }
 
 /// สร้างห้องเพลงพร้อม Embed และปุ่ม (เฉพาะแอดมิน)

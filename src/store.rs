@@ -1,16 +1,17 @@
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Deserialize;
-use serenity::all::{ChannelId, MessageId};
+use serenity::all::{ChannelId, GuildId, MessageId};
 
 use crate::player::{LoopMode, Snapshot, Track};
 
-pub const FILE: &str = "data/bot.db";
+pub const FOLDER: &str = "data";
+const OLD_FILE: &str = "bot.db";
 const OLD_PANEL_FILE: &str = "panel.json";
 
 const SCHEMA: &str = "
@@ -59,22 +60,61 @@ pub struct Store {
     db: Mutex<Connection>,
 }
 
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+pub fn open_all(folder: &Path, guilds: &[GuildId]) -> Result<Vec<(GuildId, Store)>, Error> {
+    fs::create_dir_all(folder)?;
+    if let Some(&first) = guilds.first() {
+        adopt_old_file(folder, first)
+            .map_err(|error| format!("{}: {error}", folder.join(OLD_FILE).display()))?;
+    }
+    let mut stores = Vec::new();
+    for &guild in guilds {
+        let path = file(folder, guild);
+        let store = Store::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        stores.push((guild, store));
+    }
+    if let Some((_, store)) = stores.first() {
+        adopt_old_panel(folder, store)?;
+    }
+    Ok(stores)
+}
+
+fn file(folder: &Path, guild: GuildId) -> PathBuf {
+    folder.join(format!("{guild}.db"))
+}
+
+fn adopt_old_file(folder: &Path, guild: GuildId) -> Result<(), Error> {
+    let (old, new) = (folder.join(OLD_FILE), file(folder, guild));
+    if !old.exists() || new.exists() {
+        return Ok(());
+    }
+    Connection::open(&old)?.execute_batch("PRAGMA journal_mode = DELETE;")?;
+    fs::rename(&old, &new)?;
+    tracing::info!("moved {} to {}", old.display(), new.display());
+    Ok(())
+}
+
+fn adopt_old_panel(folder: &Path, store: &Store) -> Result<(), Error> {
+    let old = folder.join(OLD_PANEL_FILE);
+    let Ok(json) = fs::read(&old) else {
+        return Ok(());
+    };
+    if store.panel()?.is_none() {
+        match serde_json::from_slice(&json) {
+            Ok(panel) => store.save_panel(&panel)?,
+            Err(error) => tracing::warn!("ignore {OLD_PANEL_FILE}: {error}"),
+        }
+    }
+    fs::rename(&old, old.with_extension("json.old"))?;
+    Ok(())
+}
+
 impl Store {
-    pub fn open(path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let folder = path.parent().unwrap_or(Path::new(""));
-        fs::create_dir_all(folder)?;
+    fn open(path: &Path) -> Result<Self, Error> {
         let db = Connection::open(path)?;
         db.execute_batch(SCHEMA)?;
-        let store = Self { db: Mutex::new(db) };
-        if store.panel()?.is_none()
-            && let Ok(json) = fs::read(folder.join(OLD_PANEL_FILE))
-        {
-            match serde_json::from_slice(&json) {
-                Ok(panel) => store.save_panel(&panel)?,
-                Err(error) => tracing::warn!("ignore {OLD_PANEL_FILE}: {error}"),
-            }
-        }
-        Ok(store)
+        Ok(Self { db: Mutex::new(db) })
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -221,7 +261,13 @@ mod tests {
         }
 
         fn open(&self) -> Store {
-            Store::open(&self.0.join("bot.db")).unwrap()
+            self.open_all(&[1]).remove(0)
+        }
+
+        fn open_all(&self, guilds: &[u64]) -> Vec<Store> {
+            let guilds: Vec<_> = guilds.iter().copied().map(GuildId::new).collect();
+            let stores = open_all(&self.0, &guilds).unwrap();
+            stores.into_iter().map(|(_, store)| store).collect()
         }
     }
 
@@ -269,20 +315,50 @@ mod tests {
         assert_eq!(folder.open().session().unwrap(), Some(session));
     }
 
+    fn panel(id: u64) -> Panel {
+        Panel {
+            channel_id: ChannelId::new(id),
+            message_id: MessageId::new(id + 1),
+        }
+    }
+
     #[test]
-    fn old_panel_file_is_imported_once_and_kept() {
+    fn servers_do_not_share_data() {
+        let folder = Folder::new("servers");
+        let stores = folder.open_all(&[1, 2]);
+        stores[0].save_panel(&panel(10)).unwrap();
+        stores[1].save_panel(&panel(20)).unwrap();
+        drop(stores);
+        let stores = folder.open_all(&[2, 1, 3]);
+        let panels: Vec<_> = stores.iter().map(|store| store.panel().unwrap()).collect();
+        assert_eq!(panels, [Some(panel(20)), Some(panel(10)), None]);
+    }
+
+    #[test]
+    fn old_database_moves_to_the_first_server_only() {
+        let folder = Folder::new("old-db");
+        let old = folder.0.join(OLD_FILE);
+        Store::open(&old).unwrap().save_panel(&panel(10)).unwrap();
+
+        let stores = folder.open_all(&[1, 2]);
+        assert_eq!(stores[0].panel().unwrap(), Some(panel(10)));
+        assert_eq!(stores[1].panel().unwrap(), None);
+        assert!(!old.exists());
+        drop(stores);
+        assert_eq!(folder.open_all(&[3, 1])[0].panel().unwrap(), None);
+    }
+
+    #[test]
+    fn old_panel_file_is_imported_once() {
         let folder = Folder::new("panel");
         let old = folder.0.join(OLD_PANEL_FILE);
         fs::write(&old, r#"{"channel_id": "10", "message_id": "11"}"#).unwrap();
-        let panel = |id| Panel {
-            channel_id: ChannelId::new(id),
-            message_id: MessageId::new(id + 1),
-        };
-        let store = folder.open();
-        assert_eq!(store.panel().unwrap(), Some(panel(10)));
-        store.save_panel(&panel(20)).unwrap();
-        assert_eq!(folder.open().panel().unwrap(), Some(panel(20)));
-        assert!(old.exists());
+        let stores = folder.open_all(&[1, 2]);
+        assert_eq!(stores[0].panel().unwrap(), Some(panel(10)));
+        assert_eq!(stores[1].panel().unwrap(), None);
+        assert!(!old.exists());
+        drop(stores);
+        assert_eq!(folder.open_all(&[3])[0].panel().unwrap(), None);
     }
 
     #[test]
@@ -290,8 +366,8 @@ mod tests {
         let folder = Folder::new("broken");
         fs::write(folder.0.join(OLD_PANEL_FILE), "{broken").unwrap();
         assert_eq!(folder.open().panel().unwrap(), None);
-        let path = folder.0.join("other.db");
-        fs::write(&path, "not a database".repeat(100)).unwrap();
-        assert!(Store::open(&path).is_err());
+        fs::write(folder.0.join("2.db"), "not a database".repeat(100)).unwrap();
+        let error = open_all(&folder.0, &[GuildId::new(2)]).err().unwrap();
+        assert!(error.to_string().contains("2.db"), "{error}");
     }
 }

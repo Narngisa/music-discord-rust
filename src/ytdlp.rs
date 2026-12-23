@@ -1,5 +1,3 @@
-//! ถามข้อมูลเพลงจาก yt-dlp (ตัวเสียงดึงทีหลังตอนจะเล่น)
-
 use std::{process::Stdio, time::Duration};
 
 use serde::Deserialize;
@@ -12,18 +10,14 @@ use crate::{
     player::Track,
 };
 
-/// เสียงล้วนก่อน ไม่มีจึงใช้ไฟล์ที่มีภาพ ไม่ใช้ HLS เพราะ songbird ถอดรหัสไม่ได้ทุกแบบ
 const FORMAT: &str = "ba[protocol=https]/b[protocol=https]";
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq)]
 pub struct Found {
     pub tracks: Vec<Track>,
-    /// playlist ยาวเกินกำหนดและถูกตัด
     pub truncated: bool,
-    /// จำนวนรายการที่เล่นไม่ได้ เช่น ไลฟ์สดหรือวิดีโอส่วนตัว
     pub unplayable: usize,
-    /// URL เสียงที่ได้มาพร้อมกัน มีเฉพาะลิงก์เพลงเดียว
     pub stream: Option<Stream>,
 }
 
@@ -62,7 +56,6 @@ impl Entry {
             return None;
         }
         let id = self.id.filter(|id| is_id(id))?;
-        // yt-dlp เรียงภาพจากเล็กไปใหญ่
         let cover = self
             .thumbnail
             .or_else(|| Some(self.thumbnails?.pop()?.url))
@@ -99,7 +92,6 @@ fn parse(json: &[u8], requester: u64, limit: usize) -> serde_json::Result<Found>
 
 pub async fn resolve(link: &Link, requester: u64, limit: usize) -> Result<Found, Msg> {
     let playlist = matches!(link, Link::Playlist { .. });
-    // ขอเกินมาหนึ่งรายการเพื่อรู้ว่า playlist ยาวเกินกำหนดหรือไม่
     let end = (limit + 1).to_string();
     let playlist_flag = if playlist {
         "--yes-playlist"
@@ -124,7 +116,6 @@ pub async fn resolve(link: &Link, requester: u64, limit: usize) -> Result<Found,
     Ok(found)
 }
 
-/// หา URL เสียงของวิดีโอเดียว
 pub async fn stream(video: &str) -> Result<Stream, Msg> {
     let args = ["-j", "--no-playlist", "--match-filter", "!is_live"];
     let output = run(&args, video).await?;
@@ -239,7 +230,6 @@ mod tests {
         assert_eq!(found.unplayable, 6);
     }
 
-    /// ใช้อินเทอร์เน็ตจริง: `cargo test -- --ignored`
     #[tokio::test]
     #[ignore = "ต้องใช้อินเทอร์เน็ตและ yt-dlp"]
     async fn real_single_video_comes_with_its_stream() {

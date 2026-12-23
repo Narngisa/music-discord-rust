@@ -1,5 +1,3 @@
-//! ภาพประกอบจากลิงก์ `https://` หรือไฟล์ในเครื่อง ซึ่งส่งแนบไปกับข้อความ
-
 use std::{fs, path::Path, sync::Arc};
 
 use serde::Deserialize;
@@ -7,7 +5,6 @@ use serenity::all::CreateAttachment;
 
 use crate::panel::Tone;
 
-/// ขนาดไฟล์แนบที่ Discord รับจากบอท
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -16,7 +13,6 @@ pub enum Image {
     #[default]
     None,
     Link(String),
-    /// ไฟล์ที่ยังไม่ได้อ่าน
     Path(String),
     File {
         name: String,
@@ -37,7 +33,6 @@ impl From<String> for Image {
 }
 
 impl Image {
-    /// URL ที่ใส่ในข้อความ ถ้าเป็นไฟล์ต้องแนบ `file()` ไปด้วย
     pub fn url(&self) -> Option<String> {
         match self {
             Self::None | Self::Path(_) => None,
@@ -74,7 +69,6 @@ impl Image {
                 if data.len() > MAX_BYTES {
                     return Err(format!("{path} ใหญ่เกิน 10 MB"));
                 }
-                // ใช้ชื่อสั้นเสมอ เพราะ Discord เปลี่ยนอักขระพิเศษในชื่อไฟล์ แล้วภาพจะไม่ขึ้น
                 *self = Self::File {
                     name: format!("image.{extension}"),
                     data: Arc::new(data),
@@ -86,15 +80,11 @@ impl Image {
     }
 }
 
-/// ภาพของแต่ละตำแหน่ง เว้นว่างคือไม่ใช้ภาพ
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Images {
-    /// ภาพใหญ่ในห้องเพลงตอนไม่มีเพลง
     pub idle: Image,
-    /// ภาพใหญ่ในหน้าวิธีใช้
     pub help: Image,
-    /// ภาพเล็กของคำตอบแต่ละแบบ
     normal: Image,
     warning: Image,
     error: Image,
@@ -109,7 +99,6 @@ impl Images {
         }
     }
 
-    /// ตรวจลิงก์และอ่านไฟล์ทั้งหมดไว้ในหน่วยความจำ
     pub fn load(&mut self, folder: &Path) -> Result<(), String> {
         for (key, image) in [
             ("idle", &mut self.idle),

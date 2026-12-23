@@ -2,11 +2,13 @@
 
 use serde_json::{Value, json};
 use serenity::all::{
-    ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, CreateInputText, CreateModal,
-    CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle, ReactionType,
+    ButtonStyle, CreateActionRow, CreateAttachment, CreateButton, CreateEmbed, CreateInputText,
+    CreateModal, CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle,
+    ReactionType,
 };
 
 use crate::{
+    images::Image,
     messages::Msg,
     player::{LoopMode, MAX_VOLUME, Player, Track},
     settings::{COMMANDS, Settings},
@@ -44,7 +46,7 @@ impl Action {
     }
 }
 
-/// หน้าที่กรอบห้องเพลงแสดงอยู่ ทุกคนเห็นหน้าเดียวกัน
+/// กรอบห้องเพลงแสดงปุ่มควบคุมหรือเมนู loop ทุกคนเห็นเหมือนกัน
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
     #[default]
@@ -60,6 +62,13 @@ pub enum Press {
     VolumePopup,
 }
 
+impl View {
+    /// กดปุ่มเดิมซ้ำคือปิดเมนู
+    pub fn toggled(self, pressed: Self) -> Self {
+        if self == pressed { Self::Main } else { pressed }
+    }
+}
+
 impl Press {
     /// `value` คือตัวเลือกจากเมนู ปุ่มธรรมดาไม่มี
     pub fn parse(id: &str, value: Option<&str>) -> Option<Self> {
@@ -71,7 +80,6 @@ impl Press {
             "music:stop" => Self::Do(Action::Stop),
             "music:loop" => Self::Open(View::Loop),
             "music:volume" => Self::VolumePopup,
-            "music:back" => Self::Open(View::Main),
             LOOP_MENU => {
                 let mode = LoopMode::ALL
                     .into_iter()
@@ -101,11 +109,24 @@ pub fn message(player: &Player, view: View, settings: &Settings) -> Value {
     })
 }
 
+/// ไฟล์ภาพที่ต้องแนบไปกับข้อความห้องเพลง
+pub fn file(player: &Player, settings: &Settings) -> Option<CreateAttachment> {
+    match player.current() {
+        Some(_) => None,
+        None => settings.images.idle.file(),
+    }
+}
+
 /// เหมือน `message` แต่ล้างเนื้อหาแบบเดิม เพื่อแปลงข้อความ Embed รุ่นก่อนได้
 pub fn edit(player: &Player, view: View, settings: &Settings) -> Value {
     let mut body = message(player, view, settings);
     body["content"] = Value::Null;
     body["embeds"] = Value::Null;
+    // ระบุทุกครั้ง ไม่อย่างนั้นไฟล์ภาพของหน้าก่อนจะค้างอยู่
+    body["attachments"] = match file(player, settings) {
+        Some(file) => json!([{ "id": 0, "filename": file.filename }]),
+        None => json!([]),
+    };
     body
 }
 
@@ -114,34 +135,35 @@ fn contents(player: &Player, view: View, settings: &Settings) -> Vec<Value> {
     let say = |message| settings.text(message, &[]);
     let button = |id: &str, emoji| button(id, &say(emoji));
 
+    let picture = |url: &str| json!({ "type": 12, "items": [{ "media": { "url": url } }] });
+
     let Some(track) = player.current() else {
-        return vec![text(format!(
+        let mut parts = vec![text(format!(
             "### {}\n{}",
             say(Msg::RoomTitle),
             guidance(settings)
         ))];
+        parts.extend(settings.images.idle.url().map(|url| picture(&url)));
+        return parts;
     };
     let mut parts = vec![
         text(now_playing_text(player, track, settings)),
-        json!({ "type": 12, "items": [{ "media": { "url": track.cover } }] }),
+        picture(&track.cover),
     ];
-    if view == View::Loop {
-        let back = button("music:back", Msg::EmojiBack).label(say(Msg::ButtonBack));
-        parts.push(json!(loop_menu(player, settings)));
-        parts.push(json!(CreateActionRow::Buttons(vec![back])));
-        return parts;
-    }
-
     let mode = settings.loop_name(player.loop_mode());
     let volume = player.volume().to_string();
     parts.push(json!(queue_menu(player, settings)));
-    parts.push(json!(CreateActionRow::Buttons(vec![
-        button("music:previous", Msg::EmojiPrevious).disabled(player.previous().is_none()),
-        button("music:pause", Msg::EmojiPause),
-        button("music:resume", Msg::EmojiResume),
-        button("music:skip", Msg::EmojiSkip),
-        button("music:stop", Msg::EmojiStop).style(ButtonStyle::Danger),
-    ])));
+    // เมนู loop ขึ้นแทนแถวปุ่มควบคุม ส่วนอื่นของกรอบอยู่ที่เดิม
+    parts.push(match view {
+        View::Loop => json!(loop_menu(player, settings)),
+        View::Main => json!(CreateActionRow::Buttons(vec![
+            button("music:previous", Msg::EmojiPrevious).disabled(player.previous().is_none()),
+            button("music:pause", Msg::EmojiPause),
+            button("music:resume", Msg::EmojiResume),
+            button("music:skip", Msg::EmojiSkip),
+            button("music:stop", Msg::EmojiStop).style(ButtonStyle::Danger),
+        ])),
+    });
     parts.push(json!(CreateActionRow::Buttons(vec![
         button("music:loop", Msg::EmojiLoop)
             .label(settings.text(Msg::ButtonLoop, &[("mode", &mode)])),
@@ -245,7 +267,8 @@ pub enum Tone {
 pub struct Reply {
     pub tone: Tone,
     pub text: String,
-    pub image: Option<String>,
+    /// ภาพใหญ่ ถ้าไม่มีจะใช้ภาพเล็กตามแบบของคำตอบ
+    pub image: Image,
 }
 
 impl Reply {
@@ -253,7 +276,7 @@ impl Reply {
         Self {
             tone,
             text: text.into(),
-            image: None,
+            image: Image::None,
         }
     }
 
@@ -269,18 +292,22 @@ impl Reply {
         Self::new(Tone::Error, text)
     }
 
-    /// `color` คือสีปกติจาก `config.json`
-    pub fn embed(self, color: u32) -> CreateEmbed {
+    /// Embed และไฟล์ภาพที่ต้องแนบไปด้วย
+    pub fn embed(self, settings: &Settings) -> (CreateEmbed, Option<CreateAttachment>) {
         let embed = CreateEmbed::new()
             .description(self.text)
             .colour(match self.tone {
-                Tone::Normal => color,
+                Tone::Normal => settings.color(),
                 Tone::Warning => 0xFEE75C,
                 Tone::Error => 0xED4245,
             });
-        match self.image {
-            Some(url) => embed.image(url),
-            None => embed,
+        if let Some(url) = self.image.url() {
+            return (embed.image(url), self.image.file());
+        }
+        let small = settings.images.thumbnail(self.tone);
+        match small.url() {
+            Some(url) => (embed.thumbnail(url), small.file()),
+            None => (embed, None),
         }
     }
 }
@@ -292,7 +319,7 @@ fn guidance(settings: &Settings) -> String {
 pub fn now_playing(player: &Player, settings: &Settings) -> Reply {
     match player.current() {
         Some(track) => Reply {
-            image: Some(track.cover.clone()),
+            image: Image::Link(track.cover.clone()),
             ..Reply::normal(now_playing_text(player, track, settings))
         },
         None => {
@@ -409,7 +436,10 @@ pub fn help(settings: &Settings) -> Reply {
             text += &format!("\n`/{}` {about}", settings.command(command));
         }
     }
-    Reply::normal(text)
+    Reply {
+        image: settings.images.help.clone(),
+        ..Reply::normal(text)
+    }
 }
 
 #[cfg(test)]
@@ -437,7 +467,6 @@ mod tests {
             ("music:loop", None, Press::Open(View::Loop)),
             ("music:volume", None, Press::VolumePopup),
             ("music:previous", None, Press::Do(Action::Previous)),
-            ("music:back", None, Press::Open(View::Main)),
             (
                 LOOP_MENU,
                 Some("off"),
@@ -461,6 +490,7 @@ mod tests {
             ("other", None),
             ("music:queue", None),
             ("music:help", None),
+            ("music:back", None),
             (QUEUE_MENU, Some("none")),
             (LOOP_MENU, None),
             (LOOP_MENU, Some("x")),
@@ -488,6 +518,12 @@ mod tests {
         ] {
             assert!(!action.is_read_only());
         }
+    }
+
+    #[test]
+    fn pressing_loop_again_closes_the_menu() {
+        assert_eq!(View::Main.toggled(View::Loop), View::Loop);
+        assert_eq!(View::Loop.toggled(View::Loop), View::Main);
     }
 
     #[test]
@@ -660,17 +696,23 @@ mod tests {
     }
 
     #[test]
-    fn loop_frame_marks_the_current_mode() {
-        let parts = frame(&playing(1), View::Loop);
-        assert_eq!(kinds(&parts), [10, 12, 1, 1]);
-        let options = parts[2]["components"][0]["options"].as_array().unwrap();
+    fn loop_menu_replaces_only_the_control_row() {
+        let player = playing(2);
+        let (main, open) = (frame(&player, View::Main), frame(&player, View::Loop));
+        assert_eq!(kinds(&open), kinds(&main));
+        for part in [0, 1, 2, 4] {
+            assert_eq!(open[part], main[part]);
+        }
+
+        let menu = &open[3]["components"][0];
+        assert_eq!(menu["custom_id"], LOOP_MENU);
+        let options = menu["options"].as_array().unwrap();
         let chosen: Vec<_> = options
             .iter()
             .filter(|option| option["default"] == true)
             .map(|option| option["value"].as_str().unwrap())
             .collect();
         assert_eq!((options.len(), chosen), (3, vec!["track"]));
-        assert_eq!(parts[3]["components"][0]["custom_id"], "music:back");
     }
 
     #[test]
@@ -685,8 +727,49 @@ mod tests {
     }
 
     #[test]
+    fn local_idle_image_is_attached_only_while_idle() {
+        let mut settings = Settings::default();
+        settings.images.idle = Image::File {
+            name: "image.jpg".into(),
+            data: Default::default(),
+        };
+        let idle = Player::new(50);
+        let body = edit(&idle, View::Main, &settings);
+        let media = &body["components"][0]["components"][1]["items"][0]["media"];
+        assert_eq!(media["url"], "attachment://image.jpg");
+        assert_eq!(body["attachments"][0]["filename"], "image.jpg");
+        assert!(file(&idle, &settings).is_some());
+
+        let body = edit(&playing(1), View::Main, &settings);
+        assert_eq!(body["attachments"], json!([]));
+        assert!(file(&playing(1), &settings).is_none());
+    }
+
+    #[test]
+    fn configured_images_are_shown() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"images": {"idle": "https://i/idle", "help": "https://i/help",
+                "normal": "https://i/normal", "error": "https://i/error"}}"#,
+        )
+        .unwrap();
+        let idle = message(&Player::new(50), View::Main, &settings);
+        let parts = &idle["components"][0]["components"];
+        assert_eq!(parts[1]["items"][0]["media"]["url"], "https://i/idle");
+
+        let help = json(help(&settings).embed(&settings).0);
+        assert_eq!(help["image"]["url"], "https://i/help");
+        assert!(help["thumbnail"].is_null());
+        let normal = json(Reply::normal("a").embed(&settings).0);
+        assert_eq!(normal["thumbnail"]["url"], "https://i/normal");
+        let error = json(Reply::error("a").embed(&settings).0);
+        assert_eq!(error["thumbnail"]["url"], "https://i/error");
+        assert!(json(Reply::warning("a").embed(&settings).0)["thumbnail"].is_null());
+    }
+
+    #[test]
     fn tones_have_their_own_colors() {
-        let color = |reply: Reply| json(reply.embed(7))["color"].as_u64().unwrap();
+        let settings: Settings = serde_json::from_str(r##"{"embed_color": "#000007"}"##).unwrap();
+        let color = |reply: Reply| json(reply.embed(&settings).0)["color"].as_u64().unwrap();
         assert_eq!(color(Reply::normal("")), 7);
         assert_eq!(color(Reply::warning("")), 0xFEE75C);
         assert_eq!(color(Reply::error("")), 0xED4245);

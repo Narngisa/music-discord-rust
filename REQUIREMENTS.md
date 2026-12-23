@@ -45,7 +45,7 @@
 ## Tech Stack
 
 - Rust stable เวอร์ชันล่าสุด (edition 2024)
-- ระบบที่ใช้รัน: Arch Linux และ Alpine Linux 3.25 (aarch64)
+- ระบบที่ใช้รัน: Arch Linux (x86_64) และ Android arm64 ผ่าน Termux โดย build จาก Arch Linux
 
 | Library | เวอร์ชัน | หน้าที่ |
 | --- | --- | --- |
@@ -154,7 +154,7 @@
 - ซอร์สโค้ด Rust, `.env.example` และ `config.json` (ใช้ส่วนตัว ไม่มี license)
 - Unit test ครอบคลุมคิว, loop, skip, volume, การแยกลิงก์, สิทธิ์, ขีดจำกัด playlist และการบันทึก SQLite
 - เอกสารใน `docs/`
-    - วิธีติดตั้งบน Arch Linux และ Alpine Linux 3.25 (aarch64) รวม yt-dlp และ Deno โดยบน Alpine ให้รันเอง ไม่ใช้ service
+    - วิธีติดตั้งบน Arch Linux และวิธี build จาก Arch Linux x86_64 ไป Android arm64 รวม yt-dlp และ Deno
     - วิธีตั้งค่าบอทใน Discord
     - วิธีใช้งานทุกคำสั่งและทุกปุ่ม
     - วิธีแก้ปัญหาที่พบบ่อย รวมการอัปเดต yt-dlp
@@ -188,3 +188,4 @@
 - 2026-12-23: กลับไปใช้ลิงก์ภาพจาก Steam และลบโฟลเดอร์ `img`
 - 2026-12-24: ใส่ `GUILD_ID` ได้หลาย server โดยแยกข้อมูลและไฟล์ SQLite ต่อ server
 - 2026-12-24: เพิ่มคู่มือติดตั้งบน Alpine Linux 3.25 (aarch64) แบบรันเอง
+- 2026-12-24: เปลี่ยนคู่มือ Alpine Linux เป็นคู่มือ build จาก Arch Linux x86_64 ไป Android arm64

@@ -1,6 +1,3 @@
-//! แยกลิงก์ YouTube และสร้าง URL ใหม่จาก ID ที่ตรวจแล้ว
-//! จึงไม่มีข้อความดิบจากผู้ใช้ถูกส่งต่อไปยัง yt-dlp
-
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,7 +10,6 @@ impl Link {
     pub fn url(&self) -> String {
         match self {
             Self::Video(id) => video_url(id),
-            // Mix (RD...) เปิดเป็นหน้า playlist ไม่ได้ ต้องมีเพลงตั้งต้น
             Self::Playlist {
                 list,
                 video: Some(id),
@@ -27,7 +23,6 @@ pub fn video_url(id: &str) -> String {
     format!("https://www.youtube.com/watch?v={id}")
 }
 
-/// หาลิงก์เพลงแรกในข้อความ
 pub fn find_link(text: &str) -> Option<Link> {
     text.split_whitespace()
         .find_map(|word| parse_link(word.trim_matches(['<', '>'])))

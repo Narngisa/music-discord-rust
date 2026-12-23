@@ -2,7 +2,12 @@
 
 use std::sync::Arc;
 
-use crate::{bot::Bot, links, panel::Action, player::LoopMode};
+use crate::{
+    bot::Bot,
+    links,
+    panel::{Action, Reply},
+    player::LoopMode,
+};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 type Context<'a> = poise::Context<'a, Arc<Bot>, Error>;
@@ -25,7 +30,13 @@ pub fn all() -> Vec<poise::Command<Arc<Bot>, Error>> {
 
 async fn perform(ctx: Context<'_>, action: Action) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
-    ctx.say(ctx.data().perform(action, ctx.author().id).await)
+    let reply = ctx.data().perform(action, ctx.author().id).await;
+    send(ctx, reply).await
+}
+
+async fn send(ctx: Context<'_>, reply: Reply) -> Result<(), Error> {
+    let embed = ctx.data().embed(reply);
+    ctx.send(poise::CreateReply::default().embed(embed).ephemeral(true))
         .await?;
     Ok(())
 }
@@ -43,11 +54,10 @@ async fn setmusicroom(ctx: Context<'_>) -> Result<(), Error> {
         Ok(reply) => reply,
         Err(error) => {
             tracing::error!("set music room: {error}");
-            "สร้างห้องเพลงไม่ได้ ตรวจสิทธิ์ของบอทตามคู่มือ".into()
+            Reply::error("สร้างห้องเพลงไม่ได้ ตรวจสิทธิ์ของบอทตามคู่มือ")
         }
     };
-    ctx.say(reply).await?;
-    Ok(())
+    send(ctx, reply).await
 }
 
 /// เล่นหรือต่อคิวจากลิงก์ YouTube หรือ playlist
@@ -58,21 +68,14 @@ async fn play(
 ) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     let reply = match links::find_link(&url) {
-        None => "ใช้ได้เฉพาะลิงก์ YouTube".into(),
-        Some(link) => match ctx
-            .data()
-            .play(&link, ctx.author().id, ctx.channel_id())
-            .await
-        {
-            Ok(played) => match played.warning {
-                Some(warning) => format!("{}\n{warning}", played.message),
-                None => played.message,
-            },
-            Err(error) => error,
-        },
+        None => Reply::warning("ใช้ได้เฉพาะลิงก์ YouTube"),
+        Some(link) => {
+            ctx.data()
+                .play(&link, ctx.author().id, ctx.channel_id())
+                .await
+        }
     };
-    ctx.say(reply).await?;
-    Ok(())
+    send(ctx, reply).await
 }
 
 /// หยุดเพลงชั่วคราว
@@ -132,7 +135,7 @@ async fn loop_mode(
         LoopChoice::Track => LoopMode::Track,
         LoopChoice::Queue => LoopMode::Queue,
     };
-    perform(ctx, Action::Loop(Some(mode))).await
+    perform(ctx, Action::Loop(mode)).await
 }
 
 /// ปรับระดับเสียง 0-100

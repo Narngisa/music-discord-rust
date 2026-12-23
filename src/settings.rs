@@ -1,5 +1,3 @@
-//! ค่าที่ผู้ใช้ปรับได้ใน `config.json` (ไม่มีความลับ ความลับอยู่ใน `.env`)
-
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, time::Duration};
 
 use serde::Deserialize;
@@ -13,7 +11,6 @@ use crate::{
 
 pub const FILE: &str = "config.json";
 
-/// ชื่อเดิมของทุกคำสั่ง ใช้เป็น key ใน `commands`
 pub const COMMANDS: [&str; 12] = [
     "setmusicroom",
     "play",
@@ -38,13 +35,10 @@ pub struct Settings {
     pub default_volume: u8,
     pub playlist_limit: usize,
     pub idle_seconds: u64,
-    /// เวลาที่คำตอบปกติในห้องเพลงแสดงอยู่
     reply_seconds: u64,
-    /// เวลาที่คำเตือนและข้อผิดพลาดแสดงอยู่
     notice_seconds: u64,
     pub images: Images,
     commands: BTreeMap<String, String>,
-    /// เฉพาะข้อความที่ผู้ใช้ใส่ ที่เหลือใช้ค่าเริ่มต้นใน `Msg`
     messages: BTreeMap<String, String>,
 }
 
@@ -160,7 +154,6 @@ impl Settings {
         })
     }
 
-    /// ข้อความที่ผู้ใช้เห็น โดยเติมค่าลงในช่อง `{ชื่อ}`
     pub fn text(&self, message: Msg, values: &[(&str, &str)]) -> String {
         let template = self
             .messages
@@ -169,7 +162,6 @@ impl Settings {
         messages::fill(template, values)
     }
 
-    /// ข้อความในห้องเพลงแสดงนานเท่าไรก่อนลบตัวเอง
     pub fn lifetime(&self, tone: Tone) -> Duration {
         Duration::from_secs(match tone {
             Tone::Normal => self.reply_seconds,
@@ -186,7 +178,6 @@ impl Settings {
         self.text(message, &[])
     }
 
-    /// ชื่อที่ใช้จริงของคำสั่ง
     pub fn command<'a>(&'a self, key: &'a str) -> &'a str {
         self.commands.get(key).map_or(key, String::as_str)
     }
@@ -195,7 +186,6 @@ impl Settings {
         parse_color(&self.embed_color).unwrap_or_default()
     }
 
-    /// ชื่อห้องแบบที่ Discord เก็บจริง: ตัวเล็ก และใช้ขีดแทนช่องว่าง
     pub fn channel_name(&self) -> String {
         self.room_name
             .to_lowercase()
@@ -205,7 +195,6 @@ impl Settings {
     }
 }
 
-/// ตามกฎชื่อ slash command ของ Discord ซึ่งรับสระและวรรณยุกต์ไทยด้วย
 fn is_command_name(name: &str) -> bool {
     (1..=32).contains(&name.chars().count())
         && name.to_lowercase() == name

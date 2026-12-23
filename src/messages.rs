@@ -1,10 +1,6 @@
-//! ข้อความทุกอย่างที่ผู้ใช้เห็นใน Discord แก้ได้ที่ `messages` ใน `config.json`
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// ข้อความในกรอบหรือ Embed
     Text,
-    /// ข้อความที่ Discord จำกัดความยาว เช่น บนปุ่มและเมนู
     Short(usize),
     Emoji,
 }
@@ -120,7 +116,6 @@ messages! {
 }
 
 impl Msg {
-    /// ชื่อใน `config.json`
     pub fn key(self) -> &'static str {
         self.info().0
     }
@@ -136,7 +131,6 @@ impl Msg {
             .find(|message| message.key() == key)
     }
 
-    /// ตรวจข้อความที่ผู้ใช้แก้ เพราะข้อความที่ผิดกฎทำให้ Discord ปฏิเสธทั้งกรอบ
     pub fn check(self, text: &str) -> Result<(), String> {
         let (key, kind, default) = self.info();
         if text.trim().is_empty() {
@@ -169,7 +163,6 @@ impl Msg {
     }
 }
 
-/// แยก `{ชื่อ}` ออกจากข้อความ คืน (ข้อความก่อนช่อง, ชื่อช่อง, ส่วนที่เหลือ)
 fn next_slot(text: &str) -> Option<(&str, &str, &str)> {
     let (before, rest) = text.split_once('{')?;
     let (name, after) = rest.split_once('}')?;
@@ -185,7 +178,6 @@ fn slots(mut text: &str) -> Vec<&str> {
     found
 }
 
-/// เติมค่าในรอบเดียว ชื่อเพลงที่มี `{...}` จึงไม่ถูกแทนซ้ำ
 pub fn fill(mut template: &str, values: &[(&str, &str)]) -> String {
     let mut text = String::new();
     while let Some((before, name, after)) = next_slot(template) {

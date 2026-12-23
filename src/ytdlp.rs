@@ -6,19 +6,25 @@ use serde::Deserialize;
 use tokio::{process::Command, time::timeout};
 
 use crate::{
+    audio::Stream,
     links::{Link, is_id, video_url},
+    messages::Msg,
     player::Track,
 };
 
+/// เสียงล้วนก่อน ไม่มีจึงใช้ไฟล์ที่มีภาพ ไม่ใช้ HLS เพราะ songbird ถอดรหัสไม่ได้ทุกแบบ
+const FORMAT: &str = "ba[protocol=https]/b[protocol=https]";
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Found {
     pub tracks: Vec<Track>,
     /// playlist ยาวเกินกำหนดและถูกตัด
     pub truncated: bool,
     /// จำนวนรายการที่เล่นไม่ได้ เช่น ไลฟ์สดหรือวิดีโอส่วนตัว
     pub unplayable: usize,
+    /// URL เสียงที่ได้มาพร้อมกัน มีเฉพาะลิงก์เพลงเดียว
+    pub stream: Option<Stream>,
 }
 
 #[derive(Deserialize)]
@@ -85,53 +91,71 @@ fn parse(json: &[u8], requester: u64, limit: usize) -> serde_json::Result<Found>
         .collect();
     Ok(Found {
         unplayable: taken - tracks.len(),
+        stream: None,
         tracks,
         truncated,
     })
 }
 
-pub async fn resolve(link: &Link, requester: u64, limit: usize) -> Result<Found, String> {
+pub async fn resolve(link: &Link, requester: u64, limit: usize) -> Result<Found, Msg> {
     let playlist = matches!(link, Link::Playlist { .. });
     // ขอเกินมาหนึ่งรายการเพื่อรู้ว่า playlist ยาวเกินกำหนดหรือไม่
     let end = (limit + 1).to_string();
+    let playlist_flag = if playlist {
+        "--yes-playlist"
+    } else {
+        "--no-playlist"
+    };
+    let args = [
+        "-J",
+        "--flat-playlist",
+        "--playlist-end",
+        &end,
+        playlist_flag,
+    ];
+    let output = run(&args, &link.url()).await?;
+    let mut found = parse(&output, requester, limit).map_err(unreadable)?;
+    if found.tracks.is_empty() {
+        return Err(Msg::SourceEmpty);
+    }
+    if !playlist {
+        found.stream = serde_json::from_slice(&output).ok();
+    }
+    Ok(found)
+}
+
+/// หา URL เสียงของวิดีโอเดียว
+pub async fn stream(video: &str) -> Result<Stream, Msg> {
+    let args = ["-j", "--no-playlist", "--match-filter", "!is_live"];
+    let output = run(&args, video).await?;
+    serde_json::from_slice(&output).map_err(unreadable)
+}
+
+fn unreadable(error: serde_json::Error) -> Msg {
+    tracing::error!("parse yt-dlp output: {error}");
+    Msg::SourceUnreadable
+}
+
+async fn run(args: &[&str], url: &str) -> Result<Vec<u8>, Msg> {
     let output = Command::new("yt-dlp")
-        .args([
-            "-J",
-            "--flat-playlist",
-            "--no-warnings",
-            "--playlist-end",
-            &end,
-        ])
-        .arg(if playlist {
-            "--yes-playlist"
-        } else {
-            "--no-playlist"
-        })
-        .arg("--")
-        .arg(link.url())
+        .args(["--no-warnings", "-f", FORMAT])
+        .args(args)
+        .args(["--", url])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
-
     let output = timeout(TIMEOUT, output)
         .await
-        .map_err(|_| "yt-dlp ใช้เวลานานเกินไป ลองใหม่อีกครั้ง".to_owned())?
+        .map_err(|_| Msg::SourceTimeout)?
         .map_err(|error| {
             tracing::error!("run yt-dlp: {error}");
-            "เรียก yt-dlp ไม่ได้ ตรวจว่าติดตั้งไว้แล้ว".to_owned()
+            Msg::SourceMissing
         })?;
     if !output.status.success() {
         tracing::warn!("yt-dlp: {}", String::from_utf8_lossy(&output.stderr).trim());
-        return Err("เปิดลิงก์นี้ไม่ได้ อาจเป็นวิดีโอส่วนตัว ถูกลบ หรือยังไม่เริ่มฉาย".into());
+        return Err(Msg::SourceUnavailable);
     }
-    let found = parse(&output.stdout, requester, limit).map_err(|error| {
-        tracing::error!("parse yt-dlp output: {error}");
-        "อ่านข้อมูลเพลงจาก yt-dlp ไม่ได้".to_owned()
-    })?;
-    if found.tracks.is_empty() {
-        return Err("ไม่มีเพลงที่เล่นได้ในลิงก์นี้ (ไม่รองรับไลฟ์สด)".into());
-    }
-    Ok(found)
+    Ok(output.stdout)
 }
 
 #[cfg(test)]
@@ -218,20 +242,11 @@ mod tests {
     /// ใช้อินเทอร์เน็ตจริง: `cargo test -- --ignored`
     #[tokio::test]
     #[ignore = "ต้องใช้อินเทอร์เน็ตและ yt-dlp"]
-    async fn real_youtube_audio_can_be_decoded() {
-        use songbird::input::{
-            Input, YoutubeDl,
-            codecs::{get_codec_registry, get_probe},
-        };
-
-        let link = Link::Video("jNQXAC9IVRw".into());
-        let found = resolve(&link, 1, 20).await.unwrap();
-        let input = YoutubeDl::new(reqwest::Client::new(), found.tracks[0].url.clone())
-            .user_args(vec!["--match-filter".into(), "!is_live".into()]);
-        let input = Input::from(input)
-            .make_playable_async(get_codec_registry(), get_probe())
+    async fn real_single_video_comes_with_its_stream() {
+        let found = resolve(&Link::Video("dQw4w9WgXcQ".into()), 1, 20)
             .await
             .unwrap();
-        assert!(input.is_playable());
+        assert_eq!(found.tracks.len(), 1);
+        assert!(found.stream.is_some());
     }
 }

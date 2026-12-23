@@ -1,16 +1,12 @@
-//! อ่าน `TOKEN` และ `GUILD_ID` จาก environment หรือ `.env`
-
 use std::{collections::HashMap, env};
 
 use serenity::all::GuildId;
 
-// ไม่ derive Debug เพื่อไม่ให้ token หลุดไปใน log
 pub struct Config {
     pub token: String,
     pub guild: GuildId,
 }
 
-/// ไม่ใส่ค่าจาก `.env` ลงใน environment ของโปรเซส yt-dlp จึงไม่ได้รับ token ไปด้วย
 pub fn load() -> Result<Config, &'static str> {
     let file: HashMap<_, _> = match dotenvy::dotenv_iter() {
         Ok(values) => values

@@ -45,7 +45,6 @@ messages! {
     LoopQueueAbout, "loop_queue_about", Short(100), "เล่นวนทั้งคิว";
     ButtonLoop, "button_loop", Short(80), "{mode}";
     ButtonVolume, "button_volume", Short(80), "{volume}%";
-    ButtonBack, "button_back", Short(80), "กลับ";
     EmojiPrevious, "emoji_previous", Emoji, "⏮️";
     EmojiPause, "emoji_pause", Emoji, "⏸️";
     EmojiResume, "emoji_resume", Emoji, "▶️";
@@ -53,7 +52,6 @@ messages! {
     EmojiStop, "emoji_stop", Emoji, "⏹️";
     EmojiLoop, "emoji_loop", Emoji, "🔁";
     EmojiVolume, "emoji_volume", Emoji, "🔊";
-    EmojiBack, "emoji_back", Emoji, "↩️";
     PopupTitle, "popup_title", Short(45), "ปรับเสียง";
     PopupLabel, "popup_label", Short(45), "ระดับเสียง 0-100";
     PopupHint, "popup_hint", Short(100), "0-100";
@@ -86,6 +84,7 @@ messages! {
     HelpQueue, "help_queue", Text, "เลือกเพลงจากเมนูคิวเพื่อข้ามไปเล่นเพลงนั้นได้";
     HelpLimit, "help_limit", Text, "playlist ใช้ได้สูงสุด {limit} เพลงต่อครั้ง";
     Notice, "notice", Text, "{user} {message}";
+    Searching, "searching", Text, "กำลังหาเพลง...";
     OnlyYoutube, "only_youtube", Text, "ใช้ได้เฉพาะลิงก์ YouTube";
     NotInVoice, "not_in_voice", Text, "เข้าห้องเสียงก่อนนะ แล้วลองใหม่อีกครั้ง";
     OtherVoice, "other_voice", Text, "ต้องอยู่ห้องเสียงเดียวกับบอทจึงจะสั่งได้";

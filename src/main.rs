@@ -1,7 +1,9 @@
+mod audio;
 mod bot;
 mod commands;
 mod config;
 mod links;
+mod messages;
 mod panel;
 mod player;
 mod settings;
@@ -27,6 +29,7 @@ use tracing_subscriber::EnvFilter;
 use crate::{
     bot::Bot,
     commands::Error,
+    messages::Msg,
     panel::{Action, Press, Reply},
     settings::Settings,
 };
@@ -66,7 +69,7 @@ async fn run(config: config::Config, settings: Settings) -> Result<(), Error> {
 
     let framework = poise::Framework::builder()
         .options(poise::FrameworkOptions {
-            commands: commands::all(),
+            commands: commands::all(&settings),
             command_check: Some(|ctx| {
                 Box::pin(async move { Ok(ctx.guild_id() == Some(ctx.data().guild)) })
             }),
@@ -168,7 +171,7 @@ async fn press_component(
     let user = component.user.id;
 
     if press == Press::VolumePopup && bot.check_control(user).is_ok() {
-        let popup = panel::volume_popup(bot.volume_now());
+        let popup = panel::volume_popup(bot.volume_now(), &bot.settings);
         component
             .create_response(ctx, CreateInteractionResponse::Modal(popup))
             .await?;
@@ -213,7 +216,7 @@ async fn submit_popup(
         });
     let problem = match text.and_then(panel::parse_volume) {
         Some(volume) => bot.press(Action::SetVolume(volume), modal.user.id).await,
-        None => Some(Reply::warning("ใส่ตัวเลข 0-100 เท่านั้น")),
+        None => Some(Reply::warning(bot.settings.text(Msg::VolumeInvalid, &[]))),
     };
     if let Some(problem) = problem {
         modal.create_followup(ctx, private(bot, problem)).await?;
@@ -230,9 +233,15 @@ fn private(bot: &Bot, reply: Reply) -> CreateInteractionResponseFollowup {
 
 async fn handle_error(error: FrameworkError<'_, Arc<Bot>, Error>) {
     let result = match error {
+        // poise ไม่ลอง setup ใหม่ ถ้าไม่ปิดโปรแกรม บอทจะออนไลน์แต่ไม่ตอบอะไรเลย
+        FrameworkError::Setup { error, .. } => {
+            tracing::error!("setup (check GUILD_ID and the bot invite): {error}");
+            std::process::exit(1);
+        }
         FrameworkError::MissingUserPermissions { ctx, .. } => {
+            let text = ctx.data().settings.text(Msg::AdminOnly, &[]);
             let reply = poise::CreateReply::default()
-                .embed(ctx.data().embed(Reply::warning("คำสั่งนี้ใช้ได้เฉพาะแอดมิน")))
+                .embed(ctx.data().embed(Reply::warning(text)))
                 .ephemeral(true);
             ctx.send(reply).await.map(drop)
         }

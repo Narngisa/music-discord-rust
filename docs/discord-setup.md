@@ -32,4 +32,12 @@ https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot%20applic
 2. คลิกขวาที่ชื่อ server เลือก **Copy Server ID**
 3. ใส่ค่าใน `GUILD_ID` ของ `.env`
 
-จากนั้นรันบอท แล้วให้แอดมินใช้ `/setmusicroom`
+ถ้าใช้หลาย server ให้เชิญบอทเข้าทุก server แล้วคั่น ID ด้วยจุลภาคโดยไม่เว้นวรรค:
+
+```text
+GUILD_ID=111111111111111111,222222222222222222
+```
+
+แต่ละ server มีคิว ห้องเพลง และระดับเสียงแยกกัน
+
+จากนั้นรันบอท แล้วให้แอดมินของแต่ละ server ใช้ `/setmusicroom`

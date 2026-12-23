@@ -1,10 +1,31 @@
 //! ค่าที่ผู้ใช้ปรับได้ใน `config.json` (ไม่มีความลับ ความลับอยู่ใน `.env`)
 
-use std::{fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 use serde::Deserialize;
 
+use crate::{
+    messages::{self, Msg},
+    player::LoopMode,
+};
+
 pub const FILE: &str = "config.json";
+
+/// ชื่อเดิมของทุกคำสั่ง ใช้เป็น key ใน `commands`
+pub const COMMANDS: [&str; 12] = [
+    "setmusicroom",
+    "play",
+    "pause",
+    "resume",
+    "skip",
+    "previous",
+    "stop",
+    "queue",
+    "nowplaying",
+    "loop",
+    "volume",
+    "help",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -16,6 +37,9 @@ pub struct Settings {
     pub playlist_limit: usize,
     pub idle_seconds: u64,
     pub notice_seconds: u64,
+    commands: BTreeMap<String, String>,
+    /// เฉพาะข้อความที่ผู้ใช้ใส่ ที่เหลือใช้ค่าเริ่มต้นใน `Msg`
+    messages: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -28,6 +52,8 @@ impl Default for Settings {
             playlist_limit: 20,
             idle_seconds: 120,
             notice_seconds: 8,
+            commands: BTreeMap::new(),
+            messages: BTreeMap::new(),
         }
     }
 }
@@ -75,8 +101,68 @@ impl Settings {
         ];
         match checks.into_iter().find(|(valid, _)| !valid) {
             Some((_, problem)) => Err(problem.into()),
-            None => Ok(settings),
+            None => {
+                settings.check_commands()?;
+                settings.check_messages()?;
+                Ok(settings)
+            }
         }
+    }
+
+    fn check_commands(&self) -> Result<(), String> {
+        if let Some(key) = self
+            .commands
+            .keys()
+            .find(|key| !COMMANDS.contains(&key.as_str()))
+        {
+            return Err(format!("commands ไม่มีคำสั่งชื่อ {key}"));
+        }
+        for (index, key) in COMMANDS.into_iter().enumerate() {
+            let name = self.command(key);
+            if !is_command_name(name) {
+                return Err(format!(
+                    "commands.{key} ต้องยาว 1-32 ตัว ใช้ได้เฉพาะตัวอักษร ตัวเลข - _ และห้ามมีตัวพิมพ์ใหญ่"
+                ));
+            }
+            if COMMANDS[..index]
+                .iter()
+                .any(|other| self.command(other) == name)
+            {
+                return Err(format!("commands มีชื่อ {name} ซ้ำกัน"));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_messages(&self) -> Result<(), String> {
+        self.messages.iter().try_for_each(|(key, text)| {
+            Msg::from_key(key)
+                .ok_or_else(|| format!("messages ไม่มีข้อความชื่อ {key}"))?
+                .check(text)
+        })
+    }
+
+    /// ข้อความที่ผู้ใช้เห็น โดยเติมค่าลงในช่อง `{ชื่อ}`
+    pub fn text(&self, message: Msg, values: &[(&str, &str)]) -> String {
+        let template = self
+            .messages
+            .get(message.key())
+            .map_or(message.default_text(), String::as_str);
+        messages::fill(template, values)
+    }
+
+    pub fn loop_name(&self, mode: LoopMode) -> String {
+        let message = match mode {
+            LoopMode::Off => Msg::LoopOff,
+            LoopMode::Track => Msg::LoopTrack,
+            LoopMode::Queue => Msg::LoopQueue,
+        };
+        self.text(message, &[])
+    }
+
+    /// ชื่อที่ใช้จริงของคำสั่ง
+    pub fn command<'a>(&'a self, key: &'a str) -> &'a str {
+        self.commands.get(key).map_or(key, String::as_str)
     }
 
     pub fn color(&self) -> u32 {
@@ -93,6 +179,16 @@ impl Settings {
     }
 }
 
+/// ตามกฎชื่อ slash command ของ Discord ซึ่งรับสระและวรรณยุกต์ไทยด้วย
+fn is_command_name(name: &str) -> bool {
+    (1..=32).contains(&name.chars().count())
+        && name.to_lowercase() == name
+        && name.chars().all(|c| {
+            c.is_alphanumeric()
+                || matches!(c, '-' | '_' | '\u{0E01}'..='\u{0E3A}' | '\u{0E40}'..='\u{0E5B}')
+        })
+}
+
 fn parse_color(text: &str) -> Option<u32> {
     let hex = text.strip_prefix('#')?;
     (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -104,11 +200,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shipped_file_matches_the_defaults() {
-        assert_eq!(
-            Settings::parse(include_str!("../config.json")),
-            Ok(Settings::default())
-        );
+    fn shipped_file_is_valid() {
+        Settings::parse(include_str!("../config.json")).unwrap();
     }
 
     #[test]
@@ -141,5 +234,63 @@ mod tests {
     #[test]
     fn color_is_hex() {
         assert_eq!(Settings::default().color(), 0x5865F2);
+    }
+
+    #[test]
+    fn commands_can_be_renamed() {
+        let json =
+            r#"{"commands": {"play": "เล่น", "skip": "ข้าม-เพลง", "stop": "pause", "pause": "p"}}"#;
+        let settings = Settings::parse(json).unwrap();
+        assert_eq!(settings.command("play"), "เล่น");
+        assert_eq!(settings.command("stop"), "pause");
+        assert_eq!(settings.command("help"), "help");
+    }
+
+    #[test]
+    fn bad_command_names_are_rejected() {
+        for (json, problem) in [
+            (r#"{"commands": {"plya": "x"}}"#, "plya"),
+            (r#"{"commands": {"play": ""}}"#, "commands.play"),
+            (r#"{"commands": {"play": "Play"}}"#, "commands.play"),
+            (r#"{"commands": {"play": "play song"}}"#, "commands.play"),
+            (r#"{"commands": {"play": "/play"}}"#, "commands.play"),
+            (r#"{"commands": {"play": "skip"}}"#, "ซ้ำกัน"),
+        ] {
+            let error = Settings::parse(json).unwrap_err();
+            assert!(error.contains(problem), "{json}: {error}");
+        }
+        let long = format!(r#"{{"commands": {{"play": "{}"}}}}"#, "a".repeat(33));
+        assert!(Settings::parse(&long).is_err());
+    }
+
+    #[test]
+    fn shipped_file_lists_every_command_and_message() {
+        let json: serde_json::Value = serde_json::from_str(include_str!("../config.json")).unwrap();
+        for command in COMMANDS {
+            assert!(json["commands"][command].is_string(), "{command}");
+        }
+        for message in Msg::ALL {
+            assert!(
+                json["messages"][message.key()].is_string(),
+                "{}",
+                message.key()
+            );
+        }
+    }
+
+    #[test]
+    fn messages_can_be_changed() {
+        let settings =
+            Settings::parse(r#"{"messages": {"skipped": "ไปละ {title}", "loop_off": "ปิด"}}"#)
+                .unwrap();
+        assert_eq!(settings.text(Msg::Skipped, &[("title", "a")]), "ไปละ a");
+        assert_eq!(settings.loop_name(LoopMode::Off), "ปิด");
+        assert_eq!(settings.loop_name(LoopMode::Track), "track");
+        for (json, problem) in [
+            (r#"{"messages": {"skiped": "x"}}"#, "skiped"),
+            (r#"{"messages": {"skipped": "{name}"}}"#, "{name}"),
+        ] {
+            assert!(Settings::parse(json).unwrap_err().contains(problem));
+        }
     }
 }

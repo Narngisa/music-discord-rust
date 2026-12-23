@@ -5,20 +5,50 @@ use std::sync::Arc;
 use crate::{
     bot::Bot,
     links,
+    messages::Msg,
     panel::{Action, Reply},
     player::LoopMode,
+    settings::Settings,
 };
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 type Context<'a> = poise::Context<'a, Arc<Bot>, Error>;
 
-pub fn all() -> Vec<poise::Command<Arc<Bot>, Error>> {
+/// คำสั่งทั้งหมด โดยใช้ชื่อและคำอธิบายตาม `config.json`
+pub fn all(settings: &Settings) -> Vec<poise::Command<Arc<Bot>, Error>> {
+    let mut commands = defaults();
+    for command in &mut commands {
+        let about = Msg::from_key(&format!("about_{}", command.name));
+        command.description = about.map(|message| settings.text(message, &[]).into());
+        for parameter in &mut command.parameters {
+            let about = Msg::from_key(&format!("param_{}", parameter.name));
+            parameter.description = about.map(|message| settings.text(message, &[]).into());
+        }
+        if command.name == "loop" {
+            for (choice, mode) in command.parameters[0]
+                .choices
+                .to_mut()
+                .iter_mut()
+                .zip(LoopMode::ALL)
+            {
+                choice.name = settings.loop_name(mode).into();
+            }
+        }
+        let name = settings.command(&command.name).to_owned();
+        command.qualified_name = name.clone().into();
+        command.name = name.into();
+    }
+    commands
+}
+
+fn defaults() -> Vec<poise::Command<Arc<Bot>, Error>> {
     vec![
         setmusicroom(),
         play(),
         pause(),
         resume(),
         skip(),
+        previous(),
         stop(),
         queue(),
         nowplaying(),
@@ -54,7 +84,7 @@ async fn setmusicroom(ctx: Context<'_>) -> Result<(), Error> {
         Ok(reply) => reply,
         Err(error) => {
             tracing::error!("set music room: {error}");
-            Reply::error("สร้างห้องเพลงไม่ได้ ตรวจสิทธิ์ของบอทตามคู่มือ")
+            Reply::error(ctx.data().settings.text(Msg::RoomFailed, &[]))
         }
     };
     send(ctx, reply).await
@@ -68,7 +98,7 @@ async fn play(
 ) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     let reply = match links::find_link(&url) {
-        None => Reply::warning("ใช้ได้เฉพาะลิงก์ YouTube"),
+        None => Reply::warning(ctx.data().settings.text(Msg::OnlyYoutube, &[])),
         Some(link) => {
             ctx.data()
                 .play(&link, ctx.author().id, ctx.channel_id())
@@ -94,6 +124,12 @@ async fn resume(ctx: Context<'_>) -> Result<(), Error> {
 #[poise::command(slash_command, guild_only)]
 async fn skip(ctx: Context<'_>) -> Result<(), Error> {
     perform(ctx, Action::Skip).await
+}
+
+/// กลับไปเพลงก่อนหน้า
+#[poise::command(slash_command, guild_only)]
+async fn previous(ctx: Context<'_>) -> Result<(), Error> {
+    perform(ctx, Action::Previous).await
 }
 
 /// หยุดเพลง ล้างคิว และออกจากห้องเสียง
@@ -161,30 +197,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registers_exactly_the_documented_commands() {
-        let names: Vec<_> = all().into_iter().map(|command| command.name).collect();
-        assert_eq!(
-            names,
-            [
-                "setmusicroom",
-                "play",
-                "pause",
-                "resume",
-                "skip",
-                "stop",
-                "queue",
-                "nowplaying",
-                "loop",
-                "volume",
-                "help",
-            ]
-        );
+    fn default_names_match_the_settings_keys() {
+        let names: Vec<_> = defaults().into_iter().map(|command| command.name).collect();
+        assert_eq!(names, crate::settings::COMMANDS);
     }
 
     #[test]
     fn only_setmusicroom_requires_admin() {
         use serenity::all::Permissions;
-        for command in all() {
+        for command in defaults() {
             let expected = if command.name == "setmusicroom" {
                 Permissions::ADMINISTRATOR
             } else {
@@ -192,5 +213,30 @@ mod tests {
             };
             assert_eq!(command.required_permissions, expected, "{}", command.name);
         }
+    }
+
+    #[test]
+    fn names_and_descriptions_come_from_settings() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"commands": {"loop": "วน"},
+                "messages": {"about_loop": "เล่นวน", "param_mode": "แบบ", "loop_off": "ปิด"}}"#,
+        )
+        .unwrap();
+        let commands = all(&settings);
+        for command in &commands {
+            assert!(command.description.is_some(), "{}", command.name);
+            for parameter in &command.parameters {
+                assert!(parameter.description.is_some(), "{}", parameter.name);
+            }
+        }
+        let command = commands
+            .iter()
+            .find(|command| command.name == "วน")
+            .unwrap();
+        assert_eq!(command.description.as_deref(), Some("เล่นวน"));
+        let mode = &command.parameters[0];
+        assert_eq!(mode.description.as_deref(), Some("แบบ"));
+        let choices: Vec<_> = mode.choices.iter().map(|choice| &*choice.name).collect();
+        assert_eq!(choices, ["ปิด", "track", "queue"]);
     }
 }

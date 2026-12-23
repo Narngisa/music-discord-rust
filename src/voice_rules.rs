@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::messages::Msg;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Denied {
     NotInVoice,
@@ -9,10 +11,10 @@ pub enum Denied {
 }
 
 impl Denied {
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> Msg {
         match self {
-            Self::NotInVoice => "เข้าห้องเสียงก่อนนะ แล้วลองใหม่อีกครั้ง",
-            Self::OtherChannel => "ต้องอยู่ห้องเสียงเดียวกับบอทจึงจะสั่งได้",
+            Self::NotInVoice => Msg::NotInVoice,
+            Self::OtherChannel => Msg::OtherVoice,
         }
     }
 }

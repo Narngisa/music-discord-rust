@@ -1,5 +1,3 @@
-//! สถานะเครื่องเล่น: คิว, loop, skip, pause และ volume โดยไม่ผูกกับ Discord
-
 use std::collections::VecDeque;
 
 pub const MAX_VOLUME: u8 = 100;
@@ -27,17 +25,14 @@ impl LoopMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Track {
-    /// `Player` กำหนดให้ตอนต่อคิว ใช้ชี้เพลงแม้ลำดับคิวเปลี่ยนไปแล้ว
     pub id: u64,
     pub title: String,
     pub url: String,
     pub seconds: Option<u64>,
-    /// URL ภาพปก
     pub cover: String,
     pub requester: u64,
 }
 
-/// ส่วนที่เก็บไว้ใช้ต่อหลังรีสตาร์ต
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub current: Option<Track>,
@@ -58,12 +53,10 @@ pub enum PauseError {
 pub struct Player {
     current: Option<Track>,
     queue: VecDeque<Track>,
-    /// เพลงที่เล่นไปแล้ว ล่าสุดอยู่ท้าย
     history: VecDeque<Track>,
     loop_mode: LoopMode,
     volume: u8,
     paused: bool,
-    /// เริ่มเพลงแล้วแต่ยังไม่มีเสียง
     loading: bool,
     play_id: u64,
     last_track_id: u64,
@@ -95,7 +88,6 @@ impl Player {
         }
     }
 
-    /// เพลงที่ค้างอยู่จะพักไว้จนกว่าจะเรียก `restart`
     pub fn restore(saved: Snapshot) -> Self {
         let tracks = saved
             .current
@@ -114,7 +106,6 @@ impl Player {
         }
     }
 
-    /// เริ่มเพลงปัจจุบันใหม่ตั้งแต่ต้น
     pub fn restart(&mut self) {
         self.start();
     }
@@ -143,17 +134,14 @@ impl Player {
         self.loading
     }
 
-    /// เสียงของเพลงปัจจุบันพร้อมแล้ว
     pub fn set_ready(&mut self) {
         self.loading = false;
     }
 
-    /// เปลี่ยนทุกครั้งที่เริ่มเล่นหรือหยุด ใช้แยก event ของเพลงเก่าที่มาช้า
     pub fn play_id(&self) -> u64 {
         self.play_id
     }
 
-    /// ต่อคิว คืน `true` ถ้าไม่มีเพลงเล่นอยู่และต้องเริ่มเล่นเพลงใหม่
     pub fn enqueue(&mut self, tracks: impl IntoIterator<Item = Track>) -> bool {
         for mut track in tracks {
             self.last_track_id += 1;
@@ -167,7 +155,6 @@ impl Player {
         true
     }
 
-    /// เพลงเล่นจบตามปกติ
     pub fn finish(&mut self) {
         match self.loop_mode {
             LoopMode::Off => {
@@ -185,7 +172,6 @@ impl Player {
         }
     }
 
-    /// ข้ามเพลง คืนเพลงที่ถูกข้าม ถ้าไม่มีเพลงถัดไปจะหยุดเล่นไม่ว่า loop โหมดใด
     pub fn skip(&mut self) -> Option<Track> {
         self.remember();
         let skipped = self.current.take()?;
@@ -196,8 +182,6 @@ impl Player {
         Some(skipped)
     }
 
-    /// ข้ามไปเพลงที่เลือกในคิว เพลงที่ถูกข้ามจะไปท้ายคิวถ้าเปิด loop ไม่อย่างนั้นถูกตัดออก
-    /// คืน `false` ถ้าเพลงนั้นไม่อยู่ในคิวแล้ว
     pub fn jump(&mut self, id: u64) -> bool {
         let Some(index) = self.queue.iter().position(|track| track.id == id) else {
             return false;
@@ -212,7 +196,6 @@ impl Player {
         true
     }
 
-    /// เพลงที่จะเล่นถ้ากดย้อนกลับ
     pub fn previous(&self) -> Option<&Track> {
         let current = self.current.as_ref().map(|track| track.id);
         self.history
@@ -221,7 +204,6 @@ impl Player {
             .find(|track| Some(track.id) != current)
     }
 
-    /// กลับไปเพลงก่อนหน้า เพลงที่เล่นอยู่จะรอเป็นเพลงถัดไป คืน `false` ถ้าไม่มี
     pub fn go_back(&mut self) -> bool {
         let Some(previous) = self.previous().cloned() else {
             return false;
@@ -231,7 +213,6 @@ impl Player {
             .pop_back()
             .is_some_and(|track| track.id != previous.id)
         {}
-        // ตอน loop queue เพลงนี้รออยู่ท้ายคิวแล้ว ต้องเอาออกเพื่อไม่ให้ซ้ำ
         self.queue.retain(|track| track.id != previous.id);
         if let Some(current) = self.current.take() {
             self.queue.push_front(current);
@@ -250,7 +231,6 @@ impl Player {
         }
     }
 
-    /// เพลงเล่นไม่ได้: ตัดออกเสมอ แม้เปิด loop
     pub fn fail(&mut self) -> Option<Track> {
         let failed = self.current.take();
         self.play_next();
@@ -335,7 +315,6 @@ mod tests {
         assert!(p.paused() && !p.loading());
         assert_eq!(p.previous().unwrap().title, "a");
 
-        // id ใหม่ต้องไม่ซ้ำกับเพลงเดิม
         p.enqueue([track("d")]);
         assert_eq!(p.queue().back().unwrap().id, 4);
 

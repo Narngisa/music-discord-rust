@@ -2,8 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-pub const IDLE_LIMIT: Duration = Duration::from_secs(120);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Denied {
     NotInVoice,
@@ -38,12 +36,12 @@ pub struct IdleTimer(Option<Instant>);
 
 impl IdleTimer {
     /// คืน `true` เมื่อว่างต่อเนื่องครบกำหนด
-    pub fn update(&mut self, idle: bool, now: Instant) -> bool {
+    pub fn update(&mut self, idle: bool, now: Instant, limit: Duration) -> bool {
         if !idle {
             self.0 = None;
             return false;
         }
-        now.duration_since(*self.0.get_or_insert(now)) >= IDLE_LIMIT
+        now.duration_since(*self.0.get_or_insert(now)) >= limit
     }
 }
 
@@ -72,12 +70,13 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut timer = IdleTimer::default();
-        assert!(!timer.update(true, at(0)));
-        assert!(!timer.update(true, at(119)));
-        assert!(timer.update(true, at(120)));
-        assert!(!timer.update(false, at(121)));
-        assert!(!timer.update(true, at(122)));
-        assert!(!timer.update(true, at(241)));
-        assert!(timer.update(true, at(242)));
+        let mut update = |idle, now| timer.update(idle, now, Duration::from_secs(120));
+        assert!(!update(true, at(0)));
+        assert!(!update(true, at(119)));
+        assert!(update(true, at(120)));
+        assert!(!update(false, at(121)));
+        assert!(!update(true, at(122)));
+        assert!(!update(true, at(241)));
+        assert!(update(true, at(242)));
     }
 }

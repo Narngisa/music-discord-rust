@@ -99,7 +99,6 @@ async fn run(config: config::Config, settings: Settings, store: Store) -> Result
                 Box::pin(async move {
                     let commands = &framework.options().commands;
                     poise::builtins::register_in_guild(ctx, commands, guild).await?;
-                    // บอทใช้คำสั่งเฉพาะใน server เดียว คำสั่ง global ที่ค้างอยู่จึงเป็นของเก่าเสมอ
                     match Command::set_global_commands(ctx, Vec::new()).await {
                         Ok(_) => tracing::info!("cleared global commands"),
                         Err(error) => tracing::warn!("clear global commands: {error}"),
@@ -233,7 +232,6 @@ async fn submit_popup(
     Ok(())
 }
 
-/// ข้อความที่เห็นเฉพาะคนกด
 fn private(bot: &Bot, reply: Reply) -> CreateInteractionResponseFollowup {
     let (embed, file) = bot.embed(reply);
     CreateInteractionResponseFollowup::new()
@@ -244,7 +242,6 @@ fn private(bot: &Bot, reply: Reply) -> CreateInteractionResponseFollowup {
 
 async fn handle_error(error: FrameworkError<'_, Arc<Bot>, Error>) {
     let result = match error {
-        // poise ไม่ลอง setup ใหม่ ถ้าไม่ปิดโปรแกรม บอทจะออนไลน์แต่ไม่ตอบอะไรเลย
         FrameworkError::Setup { error, .. } => {
             tracing::error!("setup (check GUILD_ID and the bot invite): {error}");
             std::process::exit(1);
@@ -254,7 +251,6 @@ async fn handle_error(error: FrameworkError<'_, Arc<Bot>, Error>) {
             let reply = commands::private(ctx.data(), Reply::warning(text));
             ctx.send(reply).await.map(drop)
         }
-        // รายละเอียดอยู่ใน log เท่านั้น ไม่ส่งให้ผู้ใช้
         FrameworkError::Command { ctx, error, .. } => {
             tracing::error!("/{}: {error}", ctx.command().name);
             Ok(())

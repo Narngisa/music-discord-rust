@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    bot::Bot,
+    bot::{Bot, Bots},
     links,
     messages::Msg,
     panel::{Action, Reply},
@@ -10,9 +10,9 @@ use crate::{
 };
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
-type Context<'a> = poise::Context<'a, Arc<Bot>, Error>;
+pub type Context<'a> = poise::Context<'a, Bots, Error>;
 
-pub fn all(settings: &Settings) -> Vec<poise::Command<Arc<Bot>, Error>> {
+pub fn all(settings: &Settings) -> Vec<poise::Command<Bots, Error>> {
     let mut commands = defaults();
     for command in &mut commands {
         let about = Msg::from_key(&format!("about_{}", command.name));
@@ -38,7 +38,7 @@ pub fn all(settings: &Settings) -> Vec<poise::Command<Arc<Bot>, Error>> {
     commands
 }
 
-fn defaults() -> Vec<poise::Command<Arc<Bot>, Error>> {
+fn defaults() -> Vec<poise::Command<Bots, Error>> {
     vec![
         setmusicroom(),
         play(),
@@ -55,14 +55,22 @@ fn defaults() -> Vec<poise::Command<Arc<Bot>, Error>> {
     ]
 }
 
+pub fn find_bot(ctx: Context<'_>) -> Option<&Arc<Bot>> {
+    ctx.data().get(&ctx.guild_id()?)
+}
+
+fn bot(ctx: Context<'_>) -> Result<&Arc<Bot>, Error> {
+    find_bot(ctx).ok_or_else(|| "this server is not in GUILD_ID".into())
+}
+
 async fn perform(ctx: Context<'_>, action: Action) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
-    let reply = ctx.data().perform(action, ctx.author().id).await;
+    let reply = bot(ctx)?.perform(action, ctx.author().id).await;
     send(ctx, reply).await
 }
 
 async fn send(ctx: Context<'_>, reply: Reply) -> Result<(), Error> {
-    ctx.send(private(ctx.data(), reply)).await?;
+    ctx.send(private(bot(ctx)?, reply)).await?;
     Ok(())
 }
 
@@ -83,11 +91,12 @@ pub fn private(bot: &Bot, reply: Reply) -> poise::CreateReply {
 )]
 async fn setmusicroom(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
-    let reply = match ctx.data().set_music_room().await {
+    let bot = bot(ctx)?;
+    let reply = match bot.set_music_room().await {
         Ok(reply) => reply,
         Err(error) => {
             tracing::error!("set music room: {error}");
-            Reply::error(ctx.data().settings.text(Msg::RoomFailed, &[]))
+            Reply::error(bot.settings.text(Msg::RoomFailed, &[]))
         }
     };
     send(ctx, reply).await
@@ -99,13 +108,10 @@ async fn play(
     #[description = "ลิงก์ YouTube หรือ playlist"] url: String,
 ) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
+    let bot = bot(ctx)?;
     let reply = match links::find_link(&url) {
-        None => Reply::warning(ctx.data().settings.text(Msg::OnlyYoutube, &[])),
-        Some(link) => {
-            ctx.data()
-                .play(&link, ctx.author().id, ctx.channel_id())
-                .await
-        }
+        None => Reply::warning(bot.settings.text(Msg::OnlyYoutube, &[])),
+        Some(link) => bot.play(&link, ctx.author().id, ctx.channel_id()).await,
     };
     send(ctx, reply).await
 }

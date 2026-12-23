@@ -10,7 +10,6 @@ use crate::{
     player::Track,
 };
 
-pub const PLAYLIST_LIMIT: usize = 20;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,6 +35,13 @@ struct Entry {
     duration: Option<f64>,
     live_status: Option<String>,
     is_live: Option<bool>,
+    thumbnail: Option<String>,
+    thumbnails: Option<Vec<Thumbnail>>,
+}
+
+#[derive(Deserialize)]
+struct Thumbnail {
+    url: String,
 }
 
 impl Entry {
@@ -49,8 +55,17 @@ impl Entry {
         if live || matches!(title.as_str(), "[Private video]" | "[Deleted video]") {
             return None;
         }
+        let id = self.id.filter(|id| is_id(id))?;
+        // yt-dlp เรียงภาพจากเล็กไปใหญ่
+        let cover = self
+            .thumbnail
+            .or_else(|| Some(self.thumbnails?.pop()?.url))
+            .filter(|url| url.starts_with("https://") && url.len() <= 2048)
+            .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
         Some(Track {
-            url: video_url(&self.id.filter(|id| is_id(id))?),
+            id: 0,
+            url: video_url(&id),
+            cover,
             title,
             seconds: self.duration.map(|seconds| seconds as u64),
             requester,
@@ -58,14 +73,14 @@ impl Entry {
     }
 }
 
-fn parse(json: &[u8], requester: u64) -> serde_json::Result<Found> {
+fn parse(json: &[u8], requester: u64, limit: usize) -> serde_json::Result<Found> {
     let output: Output = serde_json::from_slice(json)?;
     let entries = output.entries.unwrap_or_else(|| vec![Some(output.entry)]);
-    let truncated = entries.len() > PLAYLIST_LIMIT;
-    let taken = entries.len().min(PLAYLIST_LIMIT);
+    let truncated = entries.len() > limit;
+    let taken = entries.len().min(limit);
     let tracks: Vec<_> = entries
         .into_iter()
-        .take(PLAYLIST_LIMIT)
+        .take(limit)
         .filter_map(|entry| entry?.into_track(requester))
         .collect();
     Ok(Found {
@@ -75,10 +90,10 @@ fn parse(json: &[u8], requester: u64) -> serde_json::Result<Found> {
     })
 }
 
-pub async fn resolve(link: &Link, requester: u64) -> Result<Found, String> {
+pub async fn resolve(link: &Link, requester: u64, limit: usize) -> Result<Found, String> {
     let playlist = matches!(link, Link::Playlist { .. });
     // ขอเกินมาหนึ่งรายการเพื่อรู้ว่า playlist ยาวเกินกำหนดหรือไม่
-    let end = (PLAYLIST_LIMIT + 1).to_string();
+    let end = (limit + 1).to_string();
     let output = Command::new("yt-dlp")
         .args([
             "-J",
@@ -109,7 +124,7 @@ pub async fn resolve(link: &Link, requester: u64) -> Result<Found, String> {
         tracing::warn!("yt-dlp: {}", String::from_utf8_lossy(&output.stderr).trim());
         return Err("เปิดลิงก์นี้ไม่ได้ อาจเป็นวิดีโอส่วนตัว ถูกลบ หรือยังไม่เริ่มฉาย".into());
     }
-    let found = parse(&output.stdout, requester).map_err(|error| {
+    let found = parse(&output.stdout, requester, limit).map_err(|error| {
         tracing::error!("parse yt-dlp output: {error}");
         "อ่านข้อมูลเพลงจาก yt-dlp ไม่ได้".to_owned()
     })?;
@@ -135,7 +150,7 @@ mod tests {
 
     #[test]
     fn playlist_keeps_the_first_twenty() {
-        let found = parse(&playlist(21), 7).unwrap();
+        let found = parse(&playlist(21), 7, 20).unwrap();
         assert_eq!(found.tracks.len(), 20);
         assert_eq!(found.tracks[19].title, "19");
         assert_eq!(found.tracks[0].seconds, Some(61));
@@ -146,7 +161,7 @@ mod tests {
 
     #[test]
     fn exactly_twenty_is_not_truncated() {
-        let found = parse(&playlist(20), 7).unwrap();
+        let found = parse(&playlist(20), 7, 20).unwrap();
         assert_eq!((found.tracks.len(), found.truncated), (20, false));
     }
 
@@ -155,9 +170,32 @@ mod tests {
         let found = parse(
             br#"{"id":"abc","title":"song","live_status":"not_live"}"#,
             7,
+            20,
         )
         .unwrap();
         assert_eq!(found.tracks[0].url, "https://www.youtube.com/watch?v=abc");
+    }
+
+    #[test]
+    fn cover_uses_the_largest_image_or_a_fallback() {
+        let json = json!({"entries": [
+            {"id": "a", "title": "a", "thumbnail": "https://img/best.jpg"},
+            {"id": "b", "title": "b", "thumbnails": [
+                {"url": "https://img/small.jpg"}, {"url": "https://img/large.jpg"}]},
+            {"id": "c", "title": "c", "thumbnails": []},
+            {"id": "d", "title": "d", "thumbnail": "file:///etc/passwd"},
+        ]});
+        let found = parse(json.to_string().as_bytes(), 7, 20).unwrap();
+        let covers: Vec<_> = found.tracks.iter().map(|t| t.cover.as_str()).collect();
+        assert_eq!(
+            covers,
+            [
+                "https://img/best.jpg",
+                "https://img/large.jpg",
+                "https://i.ytimg.com/vi/c/mqdefault.jpg",
+                "https://i.ytimg.com/vi/d/mqdefault.jpg",
+            ]
+        );
     }
 
     #[test]
@@ -171,7 +209,7 @@ mod tests {
             null,
             {"id": "g", "title": "ended", "live_status": "was_live"},
         ]});
-        let found = parse(json.to_string().as_bytes(), 7).unwrap();
+        let found = parse(json.to_string().as_bytes(), 7, 20).unwrap();
         assert_eq!(found.tracks.len(), 1);
         assert_eq!(found.tracks[0].title, "ended");
         assert_eq!(found.unplayable, 6);
@@ -187,7 +225,7 @@ mod tests {
         };
 
         let link = Link::Video("jNQXAC9IVRw".into());
-        let found = resolve(&link, 1).await.unwrap();
+        let found = resolve(&link, 1, 20).await.unwrap();
         let input = YoutubeDl::new(reqwest::Client::new(), found.tracks[0].url.clone())
             .user_args(vec!["--match-filter".into(), "!is_live".into()]);
         let input = Input::from(input)

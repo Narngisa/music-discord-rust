@@ -37,6 +37,17 @@ pub struct Track {
     pub requester: u64,
 }
 
+/// ส่วนที่เก็บไว้ใช้ต่อหลังรีสตาร์ต
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub current: Option<Track>,
+    pub queue: Vec<Track>,
+    pub history: Vec<Track>,
+    pub loop_mode: LoopMode,
+    pub volume: u8,
+    pub paused: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseError {
     NothingPlaying,
@@ -71,6 +82,41 @@ impl Player {
             play_id: 0,
             last_track_id: 0,
         }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            current: self.current.clone(),
+            queue: self.queue.iter().cloned().collect(),
+            history: self.history.iter().cloned().collect(),
+            loop_mode: self.loop_mode,
+            volume: self.volume,
+            paused: self.paused,
+        }
+    }
+
+    /// เพลงที่ค้างอยู่จะพักไว้จนกว่าจะเรียก `restart`
+    pub fn restore(saved: Snapshot) -> Self {
+        let tracks = saved
+            .current
+            .iter()
+            .chain(&saved.queue)
+            .chain(&saved.history);
+        let last_track_id = tracks.map(|track| track.id).max().unwrap_or(0);
+        Self {
+            paused: saved.current.is_some(),
+            current: saved.current,
+            queue: saved.queue.into(),
+            history: saved.history.into(),
+            loop_mode: saved.loop_mode,
+            last_track_id,
+            ..Self::new(saved.volume)
+        }
+    }
+
+    /// เริ่มเพลงปัจจุบันใหม่ตั้งแต่ต้น
+    pub fn restart(&mut self) {
+        self.start();
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -275,6 +321,28 @@ mod tests {
             player.current().map(|t| t.title.as_str()),
             player.queue().iter().map(|t| t.title.as_str()).collect(),
         )
+    }
+
+    #[test]
+    fn restored_player_waits_then_continues() {
+        let mut before = player(&["a", "b", "c"], LoopMode::Queue);
+        before.set_volume(70);
+        before.finish();
+
+        let mut p = Player::restore(before.snapshot());
+        assert_eq!(state(&p), (Some("b"), vec!["c", "a"]));
+        assert_eq!((p.loop_mode(), p.volume()), (LoopMode::Queue, 70));
+        assert!(p.paused() && !p.loading());
+        assert_eq!(p.previous().unwrap().title, "a");
+
+        // id ใหม่ต้องไม่ซ้ำกับเพลงเดิม
+        p.enqueue([track("d")]);
+        assert_eq!(p.queue().back().unwrap().id, 4);
+
+        let play_id = p.play_id();
+        p.restart();
+        assert!(!p.paused() && p.loading() && p.play_id() != play_id);
+        assert!(!Player::restore(Player::new(50).snapshot()).paused());
     }
 
     #[test]

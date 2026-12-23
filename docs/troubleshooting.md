@@ -27,8 +27,10 @@ yt-dlp -F "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 | อาการ | วิธีแก้ |
 | --- | --- |
 | `ยังไม่ได้ตั้งค่า TOKEN` | รันจากโฟลเดอร์โปรเจกต์ และตรวจว่า `.env` ใช้ชื่อ `TOKEN` |
+| `config.json ไม่ถูกต้อง` | แก้ค่าตามข้อความที่แจ้ง ดูค่าที่ใช้ได้ใน [คู่มือติดตั้ง](installation.md) |
 | ขึ้น `Disallowed intents` หรือเชื่อมต่อแล้วหลุดทันที | เปิด Message Content Intent ใน Developer Portal |
 | ไม่เห็นคำสั่งใน Discord | ตรวจ `GUILD_ID` เชิญบอทด้วย scope `applications.commands` แล้วกด `Ctrl+R` ใน Discord |
+| เห็นคำสั่งเก่าหรือคำสั่งซ้ำ | รีสตาร์ตบอท บอทจะล้าง global command ทุกครั้งที่เปิด แล้วกด `Ctrl+R` ใน Discord |
 | `/setmusicroom` สร้างห้องไม่ได้ | ตรวจสิทธิ์ Manage Channels, Send Messages และ Embed Links |
 | ข้อความในห้องเพลงไม่ถูกลบ | ตรวจสิทธิ์ Manage Messages ของบอทในห้องนั้น |
 | Embed หายหรือไม่อัปเดต | ใช้ `/setmusicroom` อีกครั้ง |

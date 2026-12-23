@@ -1,18 +1,20 @@
 //! ข้อความ, Embed และปุ่ม ทั้งหมดสร้างจากสถานะของ `Player`
 
+use serde_json::{Value, json};
 use serenity::all::{
     ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, CreateInputText, CreateModal,
     CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, InputTextStyle, ReactionType,
 };
 
-use crate::player::{LoopMode, MAX_VOLUME, Player, Track};
+use crate::{
+    messages::Msg,
+    player::{LoopMode, MAX_VOLUME, Player, Track},
+    settings::{COMMANDS, Settings},
+};
 
-const PANEL_QUEUE: usize = 5;
 const REPLY_QUEUE: usize = 10;
 /// Discord ให้เมนูมีได้ไม่เกิน 25 ตัวเลือก
 const MENU_QUEUE: usize = 25;
-/// เผื่อจากเพดาน 4096 ตัวอักษรของ Embed
-const QUEUE_TEXT_LIMIT: usize = 3500;
 
 const LOOP_MENU: &str = "music:loop-menu";
 const QUEUE_MENU: &str = "music:queue-menu";
@@ -24,6 +26,7 @@ pub enum Action {
     Pause,
     Resume,
     Skip,
+    Previous,
     Stop,
     Queue,
     NowPlaying,
@@ -41,14 +44,12 @@ impl Action {
     }
 }
 
-/// หน้าที่ Embed ของห้องเพลงแสดงอยู่ ทุกคนเห็นหน้าเดียวกัน
+/// หน้าที่กรอบห้องเพลงแสดงอยู่ ทุกคนเห็นหน้าเดียวกัน
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
     #[default]
     Main,
     Loop,
-    Queue,
-    Help,
 }
 
 /// สิ่งที่ผู้ใช้กดหรือเลือกใต้ Embed
@@ -66,11 +67,10 @@ impl Press {
             "music:pause" => Self::Do(Action::Pause),
             "music:resume" => Self::Do(Action::Resume),
             "music:skip" => Self::Do(Action::Skip),
+            "music:previous" => Self::Do(Action::Previous),
             "music:stop" => Self::Do(Action::Stop),
             "music:loop" => Self::Open(View::Loop),
             "music:volume" => Self::VolumePopup,
-            "music:queue" => Self::Open(View::Queue),
-            "music:help" => Self::Open(View::Help),
             "music:back" => Self::Open(View::Main),
             LOOP_MENU => {
                 let mode = LoopMode::ALL
@@ -84,82 +84,147 @@ impl Press {
     }
 }
 
-/// ปุ่มและเมนูแสดงเฉพาะตอนมีเพลง
-pub fn components(player: &Player, view: View) -> Vec<CreateActionRow> {
-    if player.current().is_none() {
-        return Vec::new();
+// serenity 0.12 ยังไม่มีชนิดของ Components V2 จึงสร้าง JSON เอง
+// https://docs.discord.com/developers/components/reference
+const COMPONENTS_V2: u32 = 1 << 15;
+
+/// ข้อความห้องเพลง: ข้อความ ปกเพลง เมนู และปุ่มอยู่ในกรอบเดียวกัน
+pub fn message(player: &Player, view: View, settings: &Settings) -> Value {
+    json!({
+        "flags": COMPONENTS_V2,
+        "allowed_mentions": { "parse": [] },
+        "components": [{
+            "type": 17,
+            "accent_color": settings.color(),
+            "components": contents(player, view, settings),
+        }],
+    })
+}
+
+/// เหมือน `message` แต่ล้างเนื้อหาแบบเดิม เพื่อแปลงข้อความ Embed รุ่นก่อนได้
+pub fn edit(player: &Player, view: View, settings: &Settings) -> Value {
+    let mut body = message(player, view, settings);
+    body["content"] = Value::Null;
+    body["embeds"] = Value::Null;
+    body
+}
+
+fn contents(player: &Player, view: View, settings: &Settings) -> Vec<Value> {
+    let text = |content: String| json!({ "type": 10, "content": content });
+    let say = |message| settings.text(message, &[]);
+    let button = |id: &str, emoji| button(id, &say(emoji));
+
+    let Some(track) = player.current() else {
+        return vec![text(format!(
+            "### {}\n{}",
+            say(Msg::RoomTitle),
+            guidance(settings)
+        ))];
+    };
+    let mut parts = vec![
+        text(now_playing_text(player, track, settings)),
+        json!({ "type": 12, "items": [{ "media": { "url": track.cover } }] }),
+    ];
+    if view == View::Loop {
+        let back = button("music:back", Msg::EmojiBack).label(say(Msg::ButtonBack));
+        parts.push(json!(loop_menu(player, settings)));
+        parts.push(json!(CreateActionRow::Buttons(vec![back])));
+        return parts;
     }
-    let back = CreateActionRow::Buttons(vec![button("music:back", "↩️").label("กลับ")]);
-    match view {
-        View::Main => vec![
-            CreateActionRow::Buttons(vec![
-                button("music:pause", "⏸️"),
-                button("music:resume", "▶️"),
-                button("music:skip", "⏭️"),
-                button("music:stop", "⏹️").style(ButtonStyle::Danger),
-            ]),
-            CreateActionRow::Buttons(vec![
-                button("music:loop", "🔁").label(player.loop_mode().name()),
-                button("music:volume", "🔊").label(format!("{}%", player.volume())),
-                button("music:queue", "📜").label("คิว"),
-                button("music:help", "❓"),
-            ]),
-        ],
-        View::Loop => {
-            let options = LoopMode::ALL
-                .into_iter()
-                .map(|mode| {
-                    CreateSelectMenuOption::new(mode.name(), mode.name())
-                        .description(match mode {
-                            LoopMode::Off => "เล่นจบแล้วไปเพลงถัดไป",
-                            LoopMode::Track => "เล่นเพลงเดิมซ้ำ",
-                            LoopMode::Queue => "เล่นวนทั้งคิว",
-                        })
-                        .default_selection(mode == player.loop_mode())
-                })
-                .collect();
-            vec![menu(LOOP_MENU, "เลือกโหมด loop", options), back]
-        }
-        View::Queue if !player.queue().is_empty() => {
-            let options = player
-                .queue()
-                .iter()
-                .take(MENU_QUEUE)
-                .enumerate()
-                .map(|(index, track)| {
-                    let label = format!("{}. {}", index + 1, short_title(track));
-                    CreateSelectMenuOption::new(label, track.id.to_string())
-                })
-                .collect();
-            vec![menu(QUEUE_MENU, "เลือกเพลงที่จะข้ามไปเล่น", options), back]
-        }
-        View::Queue | View::Help => vec![back],
+
+    let mode = settings.loop_name(player.loop_mode());
+    let volume = player.volume().to_string();
+    parts.push(json!(queue_menu(player, settings)));
+    parts.push(json!(CreateActionRow::Buttons(vec![
+        button("music:previous", Msg::EmojiPrevious).disabled(player.previous().is_none()),
+        button("music:pause", Msg::EmojiPause),
+        button("music:resume", Msg::EmojiResume),
+        button("music:skip", Msg::EmojiSkip),
+        button("music:stop", Msg::EmojiStop).style(ButtonStyle::Danger),
+    ])));
+    parts.push(json!(CreateActionRow::Buttons(vec![
+        button("music:loop", Msg::EmojiLoop)
+            .label(settings.text(Msg::ButtonLoop, &[("mode", &mode)])),
+        button("music:volume", Msg::EmojiVolume)
+            .label(settings.text(Msg::ButtonVolume, &[("volume", &volume)])),
+    ])));
+    parts
+}
+
+fn loop_menu(player: &Player, settings: &Settings) -> CreateActionRow {
+    let options = LoopMode::ALL
+        .into_iter()
+        .map(|mode| {
+            let about = match mode {
+                LoopMode::Off => Msg::LoopOffAbout,
+                LoopMode::Track => Msg::LoopTrackAbout,
+                LoopMode::Queue => Msg::LoopQueueAbout,
+            };
+            CreateSelectMenuOption::new(settings.loop_name(mode), mode.name())
+                .description(settings.text(about, &[]))
+                .default_selection(mode == player.loop_mode())
+        })
+        .collect();
+    let menu = menu(LOOP_MENU, options).placeholder(settings.text(Msg::LoopMenu, &[]));
+    CreateActionRow::SelectMenu(menu)
+}
+
+/// ถ้าไม่มีเพลงรอ เมนูยังแสดงแต่กดไม่ได้
+fn queue_menu(player: &Player, settings: &Settings) -> CreateActionRow {
+    let waiting = player.queue().len();
+    if waiting == 0 {
+        let empty = settings.text(Msg::QueueMenuEmpty, &[]);
+        // Discord บังคับให้มีอย่างน้อยหนึ่งตัวเลือก แม้เมนูจะกดไม่ได้
+        let options = vec![CreateSelectMenuOption::new(&empty, "none")];
+        let menu = menu(QUEUE_MENU, options).placeholder(empty).disabled(true);
+        return CreateActionRow::SelectMenu(menu);
     }
+    let options = player
+        .queue()
+        .iter()
+        .take(MENU_QUEUE)
+        .enumerate()
+        .map(|(index, track)| {
+            let label = format!("{}. {}", index + 1, short_title(track));
+            CreateSelectMenuOption::new(label, track.id.to_string())
+        })
+        .collect();
+    let message = if waiting > MENU_QUEUE {
+        Msg::QueueMenuLong
+    } else {
+        Msg::QueueMenu
+    };
+    let (count, shown) = (waiting.to_string(), MENU_QUEUE.to_string());
+    let hint = settings.text(message, &[("count", &count), ("shown", &shown)]);
+    CreateActionRow::SelectMenu(menu(QUEUE_MENU, options).placeholder(hint))
 }
 
 fn button(id: &str, emoji: &str) -> CreateButton {
+    // รองรับทั้ง emoji ปกติและ emoji ของ server ซึ่ง `Msg::check` ตรวจรูปแบบแล้ว
+    let emoji = emoji
+        .parse()
+        .unwrap_or_else(|_| ReactionType::Unicode(emoji.into()));
     CreateButton::new(id)
-        .emoji(ReactionType::Unicode(emoji.into()))
+        .emoji(emoji)
         .style(ButtonStyle::Secondary)
 }
 
-fn menu(id: &str, placeholder: &str, options: Vec<CreateSelectMenuOption>) -> CreateActionRow {
-    CreateActionRow::SelectMenu(
-        CreateSelectMenu::new(id, CreateSelectMenuKind::String { options })
-            .placeholder(placeholder),
-    )
+fn menu(id: &str, options: Vec<CreateSelectMenuOption>) -> CreateSelectMenu {
+    CreateSelectMenu::new(id, CreateSelectMenuKind::String { options })
 }
 
 /// หน้าต่างกรอกระดับเสียง
-pub fn volume_popup(current: Option<u8>) -> CreateModal {
-    let mut input = CreateInputText::new(InputTextStyle::Short, "ระดับเสียง 0-100", "level")
-        .placeholder("0-100")
+pub fn volume_popup(current: Option<u8>, settings: &Settings) -> CreateModal {
+    let say = |message| settings.text(message, &[]);
+    let mut input = CreateInputText::new(InputTextStyle::Short, say(Msg::PopupLabel), "level")
+        .placeholder(say(Msg::PopupHint))
         .min_length(1)
         .max_length(4);
     if let Some(volume) = current {
         input = input.value(volume.to_string());
     }
-    CreateModal::new(VOLUME_POPUP, "ปรับเสียง").components(vec![CreateActionRow::InputText(input)])
+    CreateModal::new(VOLUME_POPUP, say(Msg::PopupTitle))
+        .components(vec![CreateActionRow::InputText(input)])
 }
 
 pub fn parse_volume(text: &str) -> Option<u8> {
@@ -220,84 +285,77 @@ impl Reply {
     }
 }
 
-pub fn embed(player: &Player, view: View, playlist_limit: usize, color: u32) -> CreateEmbed {
-    let Some(track) = player.current() else {
-        return Reply::normal(IDLE).embed(color).title("ห้องเพลง");
-    };
-    match view {
-        View::Main | View::Loop => {}
-        View::Queue => return Reply::normal(queue(player, MENU_QUEUE)).embed(color),
-        View::Help => return help(playlist_limit).embed(color),
-    }
-    CreateEmbed::new()
-        .title(status(player))
-        .colour(color)
-        .description(format!(
-            "{}\n\n{}",
-            details(track),
-            queue(player, PANEL_QUEUE)
-        ))
-        .image(&track.cover)
-        .field("Loop", player.loop_mode().name(), true)
-        .field("Volume", format!("{}%", player.volume()), true)
+fn guidance(settings: &Settings) -> String {
+    settings.text(Msg::Guidance, &[("play", settings.command("play"))])
 }
 
-const IDLE: &str = "เข้าห้องเสียง แล้ววางลิงก์ YouTube ในห้องเพลง หรือใช้ `/play`";
-
-pub fn now_playing(player: &Player) -> Reply {
+pub fn now_playing(player: &Player, settings: &Settings) -> Reply {
     match player.current() {
         Some(track) => Reply {
             image: Some(track.cover.clone()),
-            ..Reply::normal(format!("**{}**\n{}", status(player), details(track)))
+            ..Reply::normal(now_playing_text(player, track, settings))
         },
-        None => Reply::normal(format!("**ไม่มีเพลงเล่นอยู่**\n{IDLE}")),
+        None => {
+            let nothing = settings.text(Msg::NothingPlaying, &[]);
+            Reply::normal(format!("**{nothing}**\n{}", guidance(settings)))
+        }
     }
 }
 
-fn status(player: &Player) -> &'static str {
+/// ชื่อเพลงเป็นหัวข้อ ตามด้วยสถานะ ความยาว และคนขอ
+fn now_playing_text(player: &Player, track: &Track, settings: &Settings) -> String {
+    let status = settings.text(status(player), &[]);
+    let duration = track
+        .seconds
+        .map_or_else(|| settings.text(Msg::UnknownDuration, &[]), duration);
+    let user = format!("<@{}>", track.requester);
+    let info = settings.text(
+        Msg::TrackInfo,
+        &[
+            ("status", &status),
+            ("duration", &duration),
+            ("user", &user),
+        ],
+    );
+    format!("### {}\n{info}", title(track))
+}
+
+fn status(player: &Player) -> Msg {
     if player.paused() {
-        "หยุดชั่วคราว"
+        Msg::StatusPaused
+    } else if player.loading() {
+        Msg::StatusLoading
     } else {
-        "กำลังเล่น"
+        Msg::StatusPlaying
     }
 }
 
-fn details(track: &Track) -> String {
-    format!("{}\nขอโดย <@{}>", line(track), track.requester)
-}
-
-pub fn queue_reply(player: &Player) -> Reply {
-    Reply::normal(queue(player, REPLY_QUEUE))
-}
-
-fn queue(player: &Player, limit: usize) -> String {
+pub fn queue_reply(player: &Player, settings: &Settings) -> Reply {
     let tracks = player.queue();
     if tracks.is_empty() {
-        return "**คิวว่าง**".into();
+        return Reply::normal(settings.text(Msg::QueueEmpty, &[]));
     }
-    let mut text = format!("**คิวถัดไป {} เพลง**", tracks.len());
-    let mut length = 0;
-    let mut shown = 0;
-    for track in tracks.iter().take(limit) {
-        let row = format!("\n{}. {}", shown + 1, line(track));
-        length += row.chars().count();
-        if length > QUEUE_TEXT_LIMIT {
-            break;
-        }
-        text += &row;
-        shown += 1;
+    let count = |n: usize| n.to_string();
+    let mut text = settings.text(Msg::QueueHeader, &[("count", &count(tracks.len()))]);
+    for (index, track) in tracks.iter().take(REPLY_QUEUE).enumerate() {
+        text += &format!("\n{}. {}", index + 1, line(track, settings));
     }
-    if tracks.len() > shown {
-        text += &format!("\nและอีก {} เพลง", tracks.len() - shown);
+    if tracks.len() > REPLY_QUEUE {
+        let more = count(tracks.len() - REPLY_QUEUE);
+        text += &format!("\n{}", settings.text(Msg::QueueMore, &[("count", &more)]));
     }
-    text
+    // ข้อความที่ตั้งเองอาจยาว จึงกันไม่ให้เกินเพดานของ Embed
+    Reply::normal(text.chars().take(4096).collect::<String>())
 }
 
 /// ชื่อเพลงที่กดเปิด YouTube ได้ พร้อมความยาว
-pub fn line(track: &Track) -> String {
+pub fn line(track: &Track, settings: &Settings) -> String {
     let link = format!("[{}]({})", title(track), track.url);
     match track.seconds {
-        Some(seconds) => format!("{link} ({})", duration(seconds)),
+        Some(seconds) => settings.text(
+            Msg::TrackLine,
+            &[("title", &link), ("duration", &duration(seconds))],
+        ),
         None => link,
     }
 }
@@ -336,24 +394,22 @@ fn duration(seconds: u64) -> String {
     }
 }
 
-pub fn help(playlist_limit: usize) -> Reply {
-    Reply::normal(format!(
-        "\
-**วิธีใช้**
-เข้าห้องเสียง แล้ววางลิงก์ YouTube ในห้องเพลงหรือใช้ `/play`
-`/play` เล่นหรือต่อคิวจากลิงก์ (playlist สูงสุด {playlist_limit} เพลง)
-`/pause` หยุดชั่วคราว
-`/resume` เล่นต่อ
-`/skip` ข้ามเพลง
-`/stop` หยุด ล้างคิว และออกจากห้องเสียง
-`/queue` ดูคิว
-`/nowplaying` ดูเพลงที่เล่นอยู่
-`/loop` เลือก off, track หรือ queue
-`/volume` ปรับเสียง 0-100
-`/setmusicroom` สร้างห้องเพลง (เฉพาะแอดมิน)
-
-ปุ่มใต้ Embed ให้ผลเหมือนคำสั่ง กด 📜 แล้วเลือกเพลงเพื่อข้ามไปเล่นเพลงนั้นได้"
-    ))
+pub fn help(settings: &Settings) -> Reply {
+    let limit = settings.playlist_limit.to_string();
+    let mut text = [
+        settings.text(Msg::HelpTitle, &[]),
+        guidance(settings),
+        settings.text(Msg::HelpQueue, &[]),
+        settings.text(Msg::HelpLimit, &[("limit", &limit)]),
+    ]
+    .join("\n");
+    for command in COMMANDS {
+        if let Some(about) = Msg::from_key(&format!("about_{command}")) {
+            let about = settings.text(about, &[]);
+            text += &format!("\n`/{}` {about}", settings.command(command));
+        }
+    }
+    Reply::normal(text)
 }
 
 #[cfg(test)]
@@ -380,8 +436,7 @@ mod tests {
             ("music:stop", None, Press::Do(Action::Stop)),
             ("music:loop", None, Press::Open(View::Loop)),
             ("music:volume", None, Press::VolumePopup),
-            ("music:queue", None, Press::Open(View::Queue)),
-            ("music:help", None, Press::Open(View::Help)),
+            ("music:previous", None, Press::Do(Action::Previous)),
             ("music:back", None, Press::Open(View::Main)),
             (
                 LOOP_MENU,
@@ -404,6 +459,9 @@ mod tests {
         }
         for (id, value) in [
             ("other", None),
+            ("music:queue", None),
+            ("music:help", None),
+            (QUEUE_MENU, Some("none")),
             (LOOP_MENU, None),
             (LOOP_MENU, Some("x")),
             (QUEUE_MENU, None),
@@ -422,6 +480,7 @@ mod tests {
             Action::Pause,
             Action::Resume,
             Action::Skip,
+            Action::Previous,
             Action::Stop,
             Action::Loop(LoopMode::Off),
             Action::Jump(1),
@@ -439,7 +498,7 @@ mod tests {
         for text in ["", "101", "-1", "999", "ดัง", "5.5"] {
             assert_eq!(parse_volume(text), None, "{text}");
         }
-        let popup = json(volume_popup(Some(70)));
+        let popup = json(volume_popup(Some(70), &Settings::default()));
         assert_eq!(popup["custom_id"], VOLUME_POPUP);
         assert_eq!(popup["components"][0]["components"][0]["value"], "70");
     }
@@ -456,30 +515,23 @@ mod tests {
     }
 
     #[test]
-    fn longest_replies_fit_in_an_embed() {
+    fn longest_replies_fit() {
         let mut player = Player::new(50);
         player.enqueue((0..500).map(|_| track(&"*".repeat(200))));
-        let reply = queue_reply(&player).text;
-        assert!(reply.chars().count() <= 4096);
+        let settings = Settings::default();
+        let reply = queue_reply(&player, &settings).text;
         assert!(reply.ends_with("และอีก 489 เพลง"));
-        assert!(queue(&player, MENU_QUEUE).chars().count() <= 4096);
-        assert!(now_playing(&player).text.chars().count() <= 4096);
-        assert!(help(100).text.chars().count() <= 4096);
-    }
-
-    fn json(value: impl serde::Serialize) -> serde_json::Value {
-        serde_json::to_value(value).unwrap()
-    }
-
-    #[test]
-    fn idle_panel_has_guidance_but_no_buttons() {
-        let player = Player::new(50);
-        for view in [View::Main, View::Loop, View::Queue, View::Help] {
-            assert!(components(&player, view).is_empty());
-            let embed = json(embed(&player, view, 20, 1));
-            assert!(embed["description"].as_str().unwrap().contains("/play"));
-            assert!(embed["image"].is_null());
+        for text in [
+            reply,
+            now_playing(&player, &settings).text,
+            help(&settings).text,
+        ] {
+            assert!(text.chars().count() <= 4000);
         }
+    }
+
+    fn json(value: impl serde::Serialize) -> Value {
+        serde_json::to_value(value).unwrap()
     }
 
     fn playing(count: usize) -> Player {
@@ -489,52 +541,147 @@ mod tests {
         player
     }
 
-    #[test]
-    fn main_view_shows_cover_and_emoji_buttons() {
-        let player = playing(1);
-        let embed = json(embed(&player, View::Main, 20, 0x123456));
-        assert_eq!(embed["image"]["url"], "https://img/cover.jpg");
-        assert_eq!(embed["color"], 0x123456);
-        let text = embed["description"].as_str().unwrap();
-        assert!(text.contains("[song0](https://www.youtube.com/watch?v="));
+    /// ชิ้นส่วนในกรอบ
+    fn frame(player: &Player, view: View) -> Vec<Value> {
+        let message = message(player, view, &Settings::default());
+        let top = message["components"].as_array().unwrap();
+        assert_eq!((top.len(), &top[0]["type"]), (1, &json!(17)));
+        top[0]["components"].as_array().unwrap().clone()
+    }
 
-        let rows = json(components(&player, View::Main));
-        let all: Vec<_> = (0..2)
-            .flat_map(|row| rows[row]["components"].as_array().unwrap().clone())
-            .collect();
-        assert_eq!(all.len(), 8);
-        for button in &all {
-            assert!(button["emoji"]["name"].is_string());
-            assert!(Press::parse(button["custom_id"].as_str().unwrap(), None).is_some());
-        }
-        assert_eq!(all[4]["label"], "track");
-        assert_eq!(all[5]["label"], "50%");
+    fn kinds(parts: &[Value]) -> Vec<u64> {
+        parts
+            .iter()
+            .map(|part| part["type"].as_u64().unwrap())
+            .collect()
     }
 
     #[test]
-    fn loop_view_marks_the_current_mode() {
-        let rows = json(components(&playing(1), View::Loop));
-        let options = rows[0]["components"][0]["options"].as_array().unwrap();
+    fn message_uses_components_v2() {
+        let (player, settings) = (playing(1), Settings::default());
+        let new = message(&player, View::Main, &settings);
+        assert_eq!(new["flags"], 32768);
+        assert_eq!(new["components"][0]["accent_color"], 0x5865F2);
+        assert!(new.get("content").is_none() && new.get("embeds").is_none());
+        let edited = edit(&player, View::Main, &settings);
+        assert_eq!(
+            (&edited["content"], &edited["embeds"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert!(edited.get("embeds").is_some());
+    }
+
+    #[test]
+    fn idle_frame_has_guidance_only() {
+        for view in [View::Main, View::Loop] {
+            let parts = frame(&Player::new(50), view);
+            assert_eq!(kinds(&parts), [10]);
+            assert!(parts[0]["content"].as_str().unwrap().contains("/play"));
+        }
+    }
+
+    #[test]
+    fn main_frame_holds_cover_queue_menu_and_buttons() {
+        let player = playing(40);
+        let parts = frame(&player, View::Main);
+        assert_eq!(kinds(&parts), [10, 12, 1, 1, 1]);
+        let text = parts[0]["content"].as_str().unwrap();
+        assert!(
+            text.starts_with("### song0\n") && !text.contains("http"),
+            "{text}"
+        );
+        assert!(text.contains("1:01:01"));
+        assert_eq!(
+            parts[1]["items"][0]["media"]["url"],
+            "https://img/cover.jpg"
+        );
+
+        let menu = &parts[2]["components"][0];
+        let options = menu["options"].as_array().unwrap();
+        assert_eq!(options.len(), 25);
+        assert_eq!(options[0]["label"], "1. song1");
+        assert_eq!(options[0]["value"], player.queue()[0].id.to_string());
+        assert!(menu["placeholder"].as_str().unwrap().contains("39"));
+
+        let buttons: Vec<_> = parts[3..]
+            .iter()
+            .flat_map(|row| row["components"].as_array().unwrap())
+            .collect();
+        assert_eq!(buttons.len(), 7);
+        for button in &buttons {
+            assert!(button["emoji"]["name"].is_string());
+            assert!(Press::parse(button["custom_id"].as_str().unwrap(), None).is_some());
+        }
+        assert_eq!(buttons[5]["label"], "track");
+        assert_eq!(buttons[6]["label"], "50%");
+    }
+
+    #[test]
+    fn empty_queue_menu_is_disabled() {
+        let menu = &frame(&playing(1), View::Main)[2]["components"][0];
+        assert_eq!(menu["disabled"], true);
+        assert_eq!(menu["placeholder"], "คิวว่าง");
+        assert_eq!(menu["options"].as_array().unwrap().len(), 1);
+        let menu = &frame(&playing(2), View::Main)[2]["components"][0];
+        assert_ne!(menu["disabled"], true);
+    }
+
+    #[test]
+    fn previous_button_needs_history() {
+        let mut player = playing(2);
+        let disabled = |player: &Player| {
+            let button = frame(player, View::Main)[3]["components"][0].clone();
+            assert_eq!(button["custom_id"], "music:previous");
+            button["disabled"] == true
+        };
+        assert!(disabled(&player));
+        player.skip();
+        assert!(!disabled(&player));
+    }
+
+    #[test]
+    fn server_emoji_can_be_used() {
+        let button = json(button("x", "<:skip:123>"));
+        assert_eq!(button["emoji"]["id"], "123");
+    }
+
+    #[test]
+    fn title_shows_loading_then_playing_or_paused() {
+        let mut player = playing(1);
+        let title = |player: &Player| {
+            let text = frame(player, View::Main)[0]["content"].to_string();
+            ["กำลังโหลด", "กำลังเล่น", "หยุดชั่วคราว"].map(|status| text.contains(status))
+        };
+        assert_eq!(title(&player), [true, false, false]);
+        player.set_ready();
+        assert_eq!(title(&player), [false, true, false]);
+        player.set_paused(true).unwrap();
+        assert_eq!(title(&player), [false, false, true]);
+    }
+
+    #[test]
+    fn loop_frame_marks_the_current_mode() {
+        let parts = frame(&playing(1), View::Loop);
+        assert_eq!(kinds(&parts), [10, 12, 1, 1]);
+        let options = parts[2]["components"][0]["options"].as_array().unwrap();
         let chosen: Vec<_> = options
             .iter()
             .filter(|option| option["default"] == true)
             .map(|option| option["value"].as_str().unwrap())
             .collect();
         assert_eq!((options.len(), chosen), (3, vec!["track"]));
-        assert_eq!(rows[1]["components"][0]["custom_id"], "music:back");
+        assert_eq!(parts[3]["components"][0]["custom_id"], "music:back");
     }
 
     #[test]
-    fn queue_view_offers_up_to_25_tracks_by_id() {
-        let player = playing(40);
-        let rows = json(components(&player, View::Queue));
-        let options = rows[0]["components"][0]["options"].as_array().unwrap();
-        assert_eq!(options.len(), 25);
-        assert_eq!(options[0]["label"], "1. song1");
-        assert_eq!(options[0]["value"], player.queue()[0].id.to_string());
-
-        let empty = json(components(&playing(1), View::Queue));
-        assert_eq!(empty.as_array().unwrap().len(), 1);
+    fn texts_use_renamed_commands() {
+        let settings: Settings = serde_json::from_str(r#"{"commands": {"play": "เล่น"}}"#).unwrap();
+        for text in [
+            help(&settings).text,
+            now_playing(&Player::new(1), &settings).text,
+        ] {
+            assert!(text.contains("`/เล่น`") && !text.contains("/play"));
+        }
     }
 
     #[test]

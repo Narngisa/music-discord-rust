@@ -14,8 +14,6 @@ YouTube เปลี่ยนระบบบ่อย ให้อัปเด�
 sudo pacman -Syu
 ```
 
-บน Android ดู [วิธีอัปเดต](build-android.md#อัปเดต)
-
 ทดสอบ yt-dlp โดยไม่ผ่านบอท:
 
 ```bash

@@ -1,7 +1,8 @@
-# คู่มือ Discord Music Bot
+# Discord Music Bot Guide
 
-1. [ติดตั้งบน Arch Linux](installation.md)
-2. [ตั้งค่าบอทใน Discord](discord-setup.md)
-3. [วิธีใช้คำสั่งและปุ่ม](usage.md)
-4. [แก้ปัญหาที่พบบ่อย](troubleshooting.md)
-5. [Checklist ทดสอบใน server จริง](test-checklist.md)
+1. [Install on Arch Linux](installation.md)
+2. [Build](build.md)
+3. [Set up the bot in Discord](discord-setup.md)
+4. [Commands and buttons](usage.md)
+5. [Troubleshooting](troubleshooting.md)
+6. [Checklist for testing in a real server](test-checklist.md)

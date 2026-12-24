@@ -1,6 +1,6 @@
-# ติดตั้งบน Arch Linux
+# Install on Arch Linux
 
-## 1. ติดตั้งโปรแกรม
+## 1. Install the programs
 
 ```bash
 sudo pacman -Syu --needed base-devel rustup yt-dlp deno cmake opus
@@ -8,11 +8,11 @@ rustup default stable
 rustup component add rust-analyzer clippy rustfmt
 ```
 
-- **yt-dlp** ดึงข้อมูลและเสียงจาก YouTube
-- **Deno** ใช้รัน JavaScript ที่ yt-dlp ต้องใช้กับ YouTube
-- **opus** และ **cmake** ใช้กับระบบเสียงของ Discord
+- **yt-dlp** fetches information and audio from YouTube
+- **Deno** runs the JavaScript that yt-dlp needs for YouTube
+- **opus** and **cmake** are used for Discord audio
 
-ตรวจว่าติดตั้งครบ:
+Check that everything is installed:
 
 ```bash
 rustc --version
@@ -20,77 +20,77 @@ yt-dlp --version
 deno --version
 ```
 
-## 2. ตั้งค่า
+## 2. Configure
 
-[ตั้งค่าบอทใน Discord](discord-setup.md) ให้เสร็จก่อน แล้วรันในโฟลเดอร์โปรเจกต์:
+First finish [setting up the bot in Discord](discord-setup.md), then run this in the project folder:
 
 ```bash
 cp -n .env.example .env
 chmod 600 .env
 ```
 
-แก้ `.env` ให้มีสองค่านี้:
+Edit `.env` so it has these two values:
 
-- `TOKEN`: token ของบอท ห้ามส่งให้ใครหรือใส่ใน git
-- `GUILD_ID`: ID ของ server ถ้ามีหลาย server ให้คั่นด้วยจุลภาคโดยไม่เว้นวรรค เช่น `111,222`
+- `TOKEN`: the bot's token. Never send it to anyone or put it in git.
+- `GUILD_ID`: the server ID. For several servers, separate the IDs with commas, without spaces, for example `111,222`.
 
-ถ้ามี `.env` เดิมที่ใช้ชื่อ `DISCORD_TOKEN` ให้เปลี่ยนชื่อเป็น `TOKEN`
+If you have an older `.env` that uses the name `DISCORD_TOKEN`, rename it to `TOKEN`.
 
-### ปรับแต่งด้วย `config.json` (ไม่บังคับ)
+### Customize with `config.json` (optional)
 
-| ค่า | ความหมาย | ค่าเริ่มต้น |
+| Setting | Meaning | Default |
 | --- | --- | --- |
-| `room_name` | ชื่อห้องเพลง Discord จะใช้ตัวเล็กและแทนช่องว่างด้วยขีด | `music-room` |
-| `room_topic` | คำอธิบายห้อง | วางลิงก์ YouTube เพื่อเพิ่มเพลง |
-| `embed_color` | สีของ Embed และกรอบห้องเพลง แบบ `#RRGGBB` | `#5865F2` |
-| `default_volume` | ระดับเสียงครั้งแรก 0-100 หลังจากนั้นบอทจำค่าล่าสุดเอง | `50` |
-| `playlist_limit` | จำนวนเพลงสูงสุดต่อ playlist 1-100 | `20` |
-| `idle_seconds` | เวลาว่างก่อนออกจากห้องเสียง (วินาที) | `120` |
-| `reply_seconds` | เวลาที่คำตอบหลังวางลิงก์แสดงอยู่ 1-300 วินาที | `3` |
-| `notice_seconds` | เวลาที่คำเตือนและข้อผิดพลาดในห้องเพลงแสดงอยู่ 1-300 วินาที | `10` |
-| `images` | ภาพประกอบ | ไม่มีภาพ |
-| `commands` | ชื่อของแต่ละคำสั่ง | ชื่อเดิมทั้ง 12 คำสั่ง |
-| `messages` | ข้อความและ emoji ทุกอย่างที่เห็นใน Discord | ดูในไฟล์ |
+| `room_name` | Music channel name, 1-100 characters. Discord uses lowercase and replaces spaces with hyphens | `music-room` |
+| `room_topic` | Channel description, up to 1024 characters | วางลิงก์ YouTube เพื่อเพิ่มเพลง ("Paste a YouTube link to add a song") |
+| `embed_color` | Color of embeds and the music channel panel, as `#RRGGBB` | `#5865F2` |
+| `default_volume` | Initial volume, 0-100. After that the bot remembers the last value | `50` |
+| `playlist_limit` | Maximum songs per playlist, 1-100 | `20` |
+| `idle_seconds` | Idle time before leaving the voice channel, 1-86400 seconds | `120` |
+| `reply_seconds` | How long the reply to a pasted link stays visible, 1-300 seconds | `3` |
+| `notice_seconds` | How long warnings and errors stay visible in the music channel, 1-300 seconds | `10` |
+| `images` | Images | No images |
+| `commands` | Name of each command | The original names of all 12 commands |
+| `messages` | All text and emoji shown in Discord | See the file |
 
-ใน `commands` ให้แก้เฉพาะค่าทางขวา เช่น `"play": "เล่น"` จะเปลี่ยน `/play` เป็น `/เล่น` ชื่อยาวได้ 1-32 ตัว ใช้ตัวอักษร (รวมภาษาไทย) ตัวเลข `-` และ `_` ห้ามมีช่องว่างหรือตัวพิมพ์ใหญ่ และห้ามซ้ำกัน
+In `commands`, edit only the values on the right. For example, `"play": "เล่น"` changes `/play` to `/เล่น`. Names can be 1-32 characters long and use letters (including Thai), digits, `-` and `_`. They cannot contain spaces or uppercase letters, and must be unique. The file included with the project renames `/setmusicroom` to `/setup-music`, which is the name used in this guide.
 
-ใน `images` ใส่ไฟล์ในโฟลเดอร์โปรเจกต์ เช่น `img/bar.jpg` (jpg, png, gif, webp ไม่เกิน 10 MB) หรือลิงก์ `https://` หรือเว้นว่าง `""` ถ้าไม่ต้องการภาพ:
+In `images`, use a file in the project folder such as `img/bar.jpg` (jpg, png, gif or webp, up to 10 MB), an `https://` link, or `""` for no image:
 
-- `idle`: ภาพใหญ่ในห้องเพลงตอนไม่มีเพลง
-- `help`: ภาพใหญ่ใน `/help`
-- `normal`, `warning`, `error`: ภาพเล็กของคำตอบปกติ คำเตือน และข้อผิดพลาด
+- `idle`: large image in the music channel when nothing is playing
+- `help`: large image in `/help`
+- `normal`, `warning`, `error`: small image for normal replies, warnings and errors
 
-ภาพที่ตั้งไว้เป็นของ Alliance Arts และ WHO YOU (เกม Drunken Goddess Reflux) ลิงก์มาจากหน้า Steam เพื่อใช้ส่วนตัว ถ้าจะเผยแพร่บอท ให้เปลี่ยนภาพหรือขออนุญาตก่อน
+The configured images belong to Alliance Arts and WHO YOU (the game Drunken Goddess Reflux). They are linked from the Steam page for personal use. If you publish the bot, change the images or get permission first.
 
-ถ้าเปลี่ยนไปใช้ไฟล์ในเครื่อง ต้องให้สิทธิ์ Attach Files กับบอทด้วย
+If you switch to local files, you must also give the bot the Attach Files permission.
 
-ใน `messages`:
+In `messages`:
 
-- คำใน `{ }` เช่น `{title}` คือช่องที่บอทเติมให้ ย้ายตำแหน่งหรือลบได้ แต่เปลี่ยนชื่อช่องไม่ได้
-- ขึ้นบรรทัดใหม่ด้วย `\n` และใช้ตัวหนาแบบ `**ข้อความ**` ได้ในคำตอบและในกรอบ
-- `emoji_...` ใช้ emoji หนึ่งตัว หรือ emoji ของ server แบบ `<:ชื่อ:ID>`
-- `about_...` คือคำอธิบายของคำสั่ง และ `param_...` คือคำอธิบายช่องที่ต้องกรอก
-- ไฟล์ที่มากับโปรเจกต์ใช้ธีมบาร์จากเกม Drunken Goddess Reflux ลบบรรทัดใดใน `messages` บรรทัดนั้นจะกลับเป็นข้อความปกติ
-- ถ้าข้อความผิดกฎ บอทจะบอกชื่อข้อความที่ผิดแล้วไม่เปิด
+- Words in `{ }`, such as `{title}`, are placeholders the bot fills in. You can move or delete them, but not rename them.
+- Use `\n` for a new line. Bold text, written `**text**`, works in replies and in the panel.
+- `emoji_...` takes a single emoji, or a server emoji written `<:name:ID>`.
+- `about_...` is a command description, and `param_...` describes an input field.
+- The file included with the project uses the bar theme from Drunken Goddess Reflux. Delete any line in `messages` to return it to the standard text.
+- If a message breaks the rules, the bot reports its name and does not start.
 
-ค่าที่ไม่ได้ใส่จะใช้ค่าเริ่มต้น แก้แล้วต้องรีสตาร์ตบอท ถ้าแก้ชื่อหรือคำอธิบายห้อง ให้ใช้ `/setmusicroom` อีกครั้งด้วย ห้ามใส่ token ในไฟล์นี้
+Settings you leave out use their defaults. Restart the bot after making changes. If you change the channel name or description, also use `/setup-music` again. Never put the token in this file.
 
-## 3. รัน
+## 3. Run
 
-รันจากโฟลเดอร์โปรเจกต์ทุกครั้ง เพราะบอทอ่าน `.env`, `config.json` และเก็บข้อมูลของแต่ละ server ใน `data/<GUILD_ID>.db` จากโฟลเดอร์ที่รัน
+Always run from the project folder, because the bot reads `.env` and `config.json` and stores each server's data in `data/<GUILD_ID>.db` relative to the folder it is run from.
 
-ถ้าอัปเดตจากรุ่นที่ใช้ `data/bot.db` ให้ใส่ ID ของ server เดิมเป็นตัวแรกใน `GUILD_ID` ตอนเปิดครั้งแรก บอทจะย้ายคิวและห้องเพลงเดิมให้ server นั้น และควรปิดบอทตัวเก่าก่อน
+If you are updating from a version that used `data/bot.db`, put the original server's ID first in `GUILD_ID` for the first start. The bot will move the existing queue and music channel to that server. Stop the old bot first.
 
 ```bash
 cargo run --release
 ```
 
-เมื่อเห็น `logged in as ...` แปลว่าพร้อมใช้ กด `Ctrl+C` เพื่อปิด บอทจะออกจากห้องเสียงก่อนปิด
+The bot is ready when you see `logged in as ...`. Press `Ctrl+C` to stop it. The bot leaves the voice channel before shutting down.
 
-## ตรวจโค้ด
+## Check the code
 
 ```bash
 cargo clippy --all-targets
 cargo test
-cargo test -- --ignored   # ดึงเสียงจาก YouTube จริง ต้องต่ออินเทอร์เน็ต
+cargo test -- --ignored   # fetches real audio from YouTube, needs an internet connection
 ```

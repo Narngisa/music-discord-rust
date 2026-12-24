@@ -1,43 +1,43 @@
-# ตั้งค่าบอทใน Discord
+# Set up the bot in Discord
 
-## 1. สร้างบอท
+## 1. Create the bot
 
-1. เปิด [Discord Developer Portal](https://discord.com/developers/applications) แล้วสร้าง application
-2. ไปที่หน้า **Bot** กด **Reset Token** แล้วใส่ค่าที่ได้ใน `TOKEN` ของ `.env`
-3. ในหน้าเดียวกัน เปิด **Message Content Intent** แล้วบันทึก ถ้าไม่เปิดบอทจะเชื่อมต่อไม่ได้
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and create an application.
+2. Go to the **Bot** page, press **Reset Token**, and put the value in `TOKEN` in `.env`.
+3. On the same page, turn on **Message Content Intent** and save. The bot cannot connect without it.
 
-ถ้า token หลุด ให้กด **Reset Token** ทันที token เดิมจะใช้ไม่ได้อีก
+If the token leaks, press **Reset Token** immediately. The old token will stop working.
 
-## 2. เชิญบอทเข้า server
+## 2. Invite the bot to a server
 
-เปิดลิงก์นี้ โดยแทน `APPLICATION_ID` ด้วยค่าจากหน้า **General Information**:
+Open this link, replacing `APPLICATION_ID` with the value from the **General Information** page:
 
 ```text
 https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot%20applications.commands&permissions=3238928
 ```
 
-| สิทธิ์ | ใช้ทำอะไร |
+| Permission | Used for |
 | --- | --- |
-| View Channels, Read Message History | เห็นห้องและหา Embed เดิม |
-| Send Messages, Embed Links | ส่ง Embed และข้อความแจ้งเตือน |
-| Manage Messages | ลบข้อความในห้องเพลง |
-| Manage Channels | สร้างห้องเพลง |
-| Connect, Speak | เข้าห้องเสียงและเล่นเพลง |
+| View Channels, Read Message History | Seeing channels and finding the existing embed |
+| Send Messages, Embed Links | Sending embeds and notices |
+| Manage Messages | Deleting messages in the music channel |
+| Manage Channels | Creating the music channel |
+| Connect, Speak | Joining voice channels and playing music |
 
-ถ้าห้องไหนตั้งสิทธิ์เฉพาะไว้ ให้เพิ่มสิทธิ์ของบอทในห้องนั้นด้วย
+If a channel has its own permission settings, give the bot these permissions in that channel too.
 
-## 3. หา GUILD_ID
+## 3. Find GUILD_ID
 
-1. ใน Discord เปิด **User Settings > Advanced > Developer Mode**
-2. คลิกขวาที่ชื่อ server เลือก **Copy Server ID**
-3. ใส่ค่าใน `GUILD_ID` ของ `.env`
+1. In Discord, turn on **User Settings > Advanced > Developer Mode**.
+2. Right-click the server name and choose **Copy Server ID**.
+3. Put the value in `GUILD_ID` in `.env`.
 
-ถ้าใช้หลาย server ให้เชิญบอทเข้าทุก server แล้วคั่น ID ด้วยจุลภาคโดยไม่เว้นวรรค:
+To use several servers, invite the bot to each one and separate the IDs with commas, without spaces:
 
 ```text
 GUILD_ID=111111111111111111,222222222222222222
 ```
 
-แต่ละ server มีคิว ห้องเพลง และระดับเสียงแยกกัน
+Each server has its own queue, music channel and volume.
 
-จากนั้นรันบอท แล้วให้แอดมินของแต่ละ server ใช้ `/setmusicroom`
+Then run the bot and have an admin of each server use `/setup-music`. If `commands` in `config.json` does not rename it, the command is called `/setmusicroom`.

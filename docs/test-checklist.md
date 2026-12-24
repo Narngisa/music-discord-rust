@@ -1,80 +1,82 @@
-# Checklist ทดสอบใน server จริง
+# Checklist for testing in a real server
 
-ชื่อปุ่มและข้อความในหน้านี้เป็นค่าเริ่มต้น เทียบกับธีมที่ใช้อยู่ได้ใน [วิธีใช้งาน](usage.md)
+Command names on this page match the `config.json` included with the project. Button names and text are the built-in defaults. Compare them with the current theme in [Usage](usage.md).
 
-ใช้อย่างน้อย 2 บัญชี: แอดมิน และสมาชิกทั่วไป
+Use at least 2 accounts: an admin and a regular member.
 
-## เริ่มต้น
+## Getting started
 
-- [ ] บอทออนไลน์ เห็นครบ 12 คำสั่ง และไม่มี `/ping` กับ `/hello`
-- [ ] สมาชิกทั่วไปใช้ `/setmusicroom` ไม่ได้
-- [ ] แอดมินใช้ `/setmusicroom` แล้วได้ห้องกับ Embed คำแนะนำ โดยยังไม่มีปุ่ม
-- [ ] ใช้ซ้ำแล้วไม่สร้างห้องเพิ่ม
-- [ ] แก้ `room_name` ใน `config.json` รีสตาร์ต แล้วใช้ซ้ำ ชื่อห้องเดิมเปลี่ยน
-- [ ] เปลี่ยนชื่อคำสั่งใน `config.json` แล้วรีสตาร์ต ชื่อใหม่ใช้ได้ และหน้าวิธีใช้แสดงชื่อใหม่
-- [ ] Embed รุ่นเก่าเปลี่ยนเป็นกรอบแบบใหม่เมื่อเปิดบอท
-- [ ] ลบ Embed แล้วใช้ซ้ำ ได้ Embed ใหม่ในห้องเดิม
+- [ ] The bot is online, all 12 commands appear, and there is no `/ping` or `/hello`
+- [ ] A regular member cannot use `/setup-music`
+- [ ] An admin uses `/setup-music` and gets a channel and an embed with instructions, with no buttons yet
+- [ ] Using it again does not create another channel
+- [ ] Change `room_name` in `config.json`, restart, and use it again. The existing channel is renamed
+- [ ] Rename a command in `config.json` and restart. The new name works, and the help page shows it
+- [ ] An embed from an older version changes to the new panel when the bot starts
+- [ ] Delete the embed and use the command again. A new embed appears in the same channel
 
-## เสียง
+## Audio
 
-- [ ] `/play` เพลงเดียว ได้ยินเสียงชัด ไม่กระตุก
-- [ ] ระหว่างรอเสียงขึ้น "กำลังโหลด" แล้วเปลี่ยนเป็น "กำลังเล่น" เมื่อมีเสียง
-- [ ] เพลงถัดไปในคิวเริ่มเร็วกว่าเพลงแรก
-- [ ] เล่นต่อเนื่องเกิน 10 นาทีโดยเสียงไม่หลุด
-- [ ] `/pause` แล้ว `/resume` เล่นต่อจากจุดเดิม
-- [ ] `/volume` 0, 50 และ 100 เสียงเปลี่ยนจริง
-- [ ] `/play` ขณะมีเพลงเล่น เพลงใหม่ต่อคิว และเริ่มเองเมื่อเพลงเดิมจบ
-- [ ] `/stop` หยุด ล้างคิว และออกจากห้อง
+- [ ] `/play` with one song sounds clear, without stuttering
+- [ ] While waiting for sound, "กำลังโหลด" ("Loading") appears, then changes to "กำลังเล่น" ("Playing") when the sound starts
+- [ ] The next song in the queue starts faster than the first
+- [ ] Music plays for more than 10 minutes without the sound dropping out
+- [ ] `/pause` then `/resume` continues from the same point
+- [ ] `/volume` at 0, 50 and 100 really changes the volume
+- [ ] `/play` while a song is playing queues the new song, which starts by itself when the current one ends
+- [ ] `/stop` stops, clears the queue and leaves the channel
 
-## Loop และ skip
+## Loop and skip
 
-- [ ] `off`, `track` และ `queue` ทำงานตามคู่มือเมื่อเพลงจบ
-- [ ] skip ขณะ `track` ไปเพลงใหม่และ loop เพลงใหม่
-- [ ] skip ขณะ `queue` นำเพลงเดิมไปต่อท้าย
-- [ ] skip เพลงสุดท้ายแล้วหยุด และบอทออกใน 2 นาที
+- [ ] `off`, `track` and `queue` work as described in the guide when a song ends
+- [ ] Skipping in `track` mode goes to the new song and loops it
+- [ ] Skipping in `queue` mode moves the old song to the end
+- [ ] Skipping the last song stops playback, and the bot leaves within 2 minutes
 
-## ห้องเพลง
+## Music channel
 
-- [ ] วางลิงก์แล้วข้อความถูกลบ เพลงเข้าคิว และ Embed อัปเดต
-- [ ] หลังวางลิงก์ มีข้อความว่ากำลังหาเพลง แล้วเปลี่ยนเป็นผล และหายเองใน 3 วินาที
-- [ ] ส่งข้อความธรรมดา ข้อความถูกลบ และคำเตือนหายเองใน 10 วินาที
-- [ ] ลิงก์ Shorts, YouTube Music และ `youtu.be` ใช้ได้
-- [ ] Playlist เกิน 20 เพลง ใช้ 20 รายการแรกและมีคำแจ้ง
-- [ ] ลิงก์ไลฟ์สดถูกปฏิเสธ
-- [ ] เริ่มเล่นเพลงแล้วมีปกเพลง ชื่อเพลงเป็นหัวข้อ และมีปุ่ม emoji 7 ปุ่ม โดยทั้งหมดอยู่ในกรอบเดียวกัน
-- [ ] กด ⏸️ ▶️ ⏭️ ⏹️ แล้ว Embed อัปเดตโดยไม่มีข้อความเด้งแยก
-- [ ] กด 🔁 เลือกครบทุกโหมด และปุ่มแสดงโหมดใหม่
-- [ ] กด 🔊 กรอก 30 เสียงเปลี่ยน และกรอก 101 มีคำเตือนเฉพาะคนกด
-- [ ] เลือกเพลงที่สามจากเมนูคิว ตอน loop `off`, `track` และ `queue` ได้ผลตามคู่มือ
-- [ ] กด 🔁 แล้วเมนูขึ้นแทนแถวปุ่มควบคุม โดยปกเพลงและเมนูคิวอยู่ที่เดิม กดซ้ำแล้วปิด และปิดเองใน 30 วินาที
-- [ ] เมนูคิวขึ้น "คิวว่าง" และกดไม่ได้เมื่อไม่มีเพลงรอ
-- [ ] กด ⏮️ กลับไปเพลงก่อนหน้า และเพลงเดิมรอเป็นเพลงถัดไป ถ้าไม่มีเพลงก่อนหน้าปุ่มกดไม่ได้
-- [ ] แก้ข้อความและ emoji ใน `messages` แล้วรีสตาร์ต ข้อความใน Discord เปลี่ยนตาม
-- [ ] เพลงหมดแล้วปุ่มหาย และคำแนะนำกลับมา
-- [ ] คำตอบและคำเตือนทั้งหมดเป็น Embed
-- [ ] ภาพประกอบขึ้นในห้องเพลงตอนไม่มีเพลง, `/help`, คำตอบปกติ, คำเตือน และข้อผิดพลาด
+- [ ] After pasting a link, the message is deleted, the song is queued and the embed updates
+- [ ] After pasting a link, a message says the bot is looking for the song, changes to the result, and disappears after 3 seconds
+- [ ] An ordinary message is deleted, and the warning disappears after 10 seconds
+- [ ] Shorts, YouTube Music and `youtu.be` links work
+- [ ] A playlist with more than 20 songs uses the first 20 entries and shows a notice
+- [ ] A YouTube Mix link (`list=RD...`) starts from the song in the link
+- [ ] Livestream links are rejected
+- [ ] When a song starts, the cover art, the song title as a heading, and 7 emoji buttons all appear in one panel
+- [ ] Pressing ⏸️ ▶️ ⏭️ ⏹️ updates the embed without a separate message
+- [ ] Press 🔁 and choose every mode. The button shows the new mode
+- [ ] Press 🔊 and enter 30: the volume changes. Enter 101: only the person who pressed it sees a warning
+- [ ] Choosing the third song from the queue menu in loop `off`, `track` and `queue` works as described in the guide
+- [ ] Pressing 🔁 replaces the control buttons with the menu, while the cover art and queue menu stay in place. Pressing again closes it, and it closes by itself after 30 seconds
+- [ ] The queue menu shows "คิวว่าง" ("Queue is empty") and is disabled when no songs are waiting
+- [ ] Pressing ⏮️ returns to the previous song, and the current song becomes the next one. The button is disabled if there is no previous song
+- [ ] Change text and emoji in `messages` and restart. The text in Discord changes to match
+- [ ] When the music ends, the buttons disappear and the instructions return
+- [ ] All replies and warnings are embeds
+- [ ] Images appear in the music channel when nothing is playing, in `/help`, and in normal replies, warnings and errors
 
-## สิทธิ์และการออกจากห้อง
+## Permissions and leaving
 
-- [ ] คนที่ไม่อยู่ห้องเสียงสั่งเพลงไม่ได้ แต่ใช้ `/queue`, `/nowplaying`, `/help` ได้
-- [ ] คนที่อยู่ห้องเสียงอื่นสั่งเพลงไม่ได้
-- [ ] ทุกคนออกจากห้องเสียง บอทออกใน 2 นาที
-- [ ] pause ค้างเกิน 2 นาทีโดยมีคนอยู่ บอทไม่ออก
-- [ ] ตัดการเชื่อมต่อบอทด้วยมือ คิวถูกล้าง และ `/play` ใช้ได้อีก
+- [ ] People who are not in a voice channel cannot control music but can use `/queue`, `/nowplaying` and `/help`
+- [ ] People in a different voice channel cannot control music
+- [ ] When everyone leaves the voice channel, the bot leaves within 2 minutes
+- [ ] When paused for more than 2 minutes with people present, the bot does not leave
+- [ ] Disconnecting the bot manually clears the queue, and `/play` works again
 
-## รีสตาร์ต
+## Restart
 
-- [ ] ปิดด้วย `Ctrl+C` บอทออกจากห้องเสียง
-- [ ] เปิดใหม่ Embed เดิมอัปเดต และปุ่มยังใช้ได้
-- [ ] ปิดตอนมีคิวและยังอยู่ในห้องเสียง เปิดใหม่แล้วบอทเข้าห้องและเล่นต่อเอง คิวเรียงเหมือนเดิม
-- [ ] ปิดแล้วออกจากห้องเสียง เปิดใหม่แล้วคิวยังแสดงอยู่ เข้าห้องแล้วกดเล่นต่อได้
-- [ ] โหมด loop ระดับเสียง และปุ่มเพลงก่อนหน้ายังเหมือนเดิม
-- [ ] ใช้ `/stop` แล้วรีสตาร์ต คิวว่าง
+- [ ] When stopped with `Ctrl+C`, the bot leaves the voice channel
+- [ ] After starting again, the same embed updates and its buttons still work
+- [ ] Stop the bot with songs queued and stay in the voice channel. After starting again, it rejoins and resumes by itself with the queue in the same order
+- [ ] Stop the bot and leave the voice channel. After starting again, the queue is still shown, and you can join and press resume
+- [ ] Do the same again, but paste a link instead of pressing resume. The saved song starts and the new song goes to the end of the queue
+- [ ] The loop mode, volume and previous button are unchanged
+- [ ] After `/stop` and a restart, the queue is empty
 
-## หลาย server
+## Several servers
 
-- [ ] ใส่ `GUILD_ID` สอง server แล้วเห็นคำสั่งครบทั้งสอง server และไม่ซ้ำ
-- [ ] server เดิม (ID ตัวแรก) ยังใช้ห้องเพลงและคิวเดิม
-- [ ] เล่นเพลงคนละเพลงพร้อมกันทั้งสอง server โดยคิว loop ระดับเสียง และห้องเพลงไม่ปนกัน
-- [ ] `/stop` ใน server หนึ่ง อีก server ยังเล่นต่อ
-- [ ] ใส่ ID ที่ยังไม่ได้เชิญบอทเพิ่ม log ขึ้น `skip server` และ server อื่นยังใช้ได้
+- [ ] With two servers in `GUILD_ID`, all commands appear in both, without duplicates
+- [ ] The original server (the first ID) keeps its music channel and queue
+- [ ] Different songs play in both servers at the same time, without mixing up their queues, loop modes, volumes or music channels
+- [ ] After `/stop` in one server, the other keeps playing
+- [ ] After adding the ID of a server the bot has not been invited to, the log shows `skip server` and the other servers still work
